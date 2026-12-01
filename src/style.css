@@ -196,6 +196,10 @@ h1 span { margin-left: 6px; color: var(--muted); font: 400 12px/1 var(--ui); let
 .notice { display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: var(--wash-pc); border-bottom: 1px solid #E5D48A; color: #4A3900; font: 12.5px/1.45 var(--ui); }
 .notice p { flex: 1; margin: 0; }
 .notice .text { color: #4A3900; border-color: #D8C46A; }
+.hist { display: flex; align-items: center; gap: 10px; padding: 5px 14px; background: var(--sheet); border-bottom: 1px solid var(--rule); font: 12px/1.3 var(--ui); }
+.hist[hidden] { display: none; }
+.hist input { flex: 1; max-width: 420px; min-width: 80px; accent-color: var(--yellow); }
+.hist #h-at { min-width: 11ch; color: var(--muted); font-variant-numeric: tabular-nums; }
 select.text { max-width: 15ch; padding-right: 4px; appearance: auto; }
 .msg { color: inherit; }
 .msg:disabled { cursor: default; }

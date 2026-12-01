@@ -32,6 +32,10 @@ const HELPERS = `window.T = {
   bp: (line) => document.querySelector('#lines .ln[data-l="' + line + '"]').click(),
   setCode: (text) => { const s = document.getElementById("src"); s.value = text; s.dispatchEvent(new Event("input")); },
   msgs: () => [...document.querySelectorAll("#build .msg")].map((m) => m.querySelector(".where").textContent + " " + m.querySelector(".sev").textContent + " " + m.querySelector(".what").textContent),
+  hist: () => ({ shown: !document.getElementById("hist").hidden, at: document.getElementById("h-at").textContent }),
+  back: () => document.getElementById("h-back").click(),
+  fwd: () => document.getElementById("h-fwd").click(),
+  now: () => document.getElementById("h-now").click(),
 }; true`;
 
 async function scenario(name, query, engineKind) {
@@ -132,6 +136,73 @@ async function scenario(name, query, engineKind) {
     await page.shot(`${shots}${name}-FAILED.png`).catch(() => {});
     return false;
   } finally { await page.close(); }
+}
+
+// Looking back: every stop is kept, the bar goes back and forth, and the history outlives the program.
+async function history(name, query, engineKind) {
+  const t0 = Date.now();
+  const page = await openPage(base + query);
+  const log = (m) => console.log(`[${name} ${((Date.now() - t0) / 1000).toFixed(1)}s] ${m}`);
+  const state = (re, ms = 30000) => page.wait(`${re}.test(T.state()) && T.state()`, ms);
+  // the n-th stop is kept once its values are on screen
+  const stopN = async (n) => { await page.wait(`T.hist().at === "stop ${n} of ${n}"`, 20000); return { state: await page.run("T.state()"), rows: await page.run("T.rows(2)") }; };
+  const seen = async () => ({ state: await page.run("T.state()"), rows: await page.run("T.rows(2)") });
+  try {
+    await page.wait("document.readyState === 'complete'");
+    await page.run(HELPERS);
+    await page.wait(`T.chip().startsWith("${engineKind}|")`, 90000);
+
+    // 1. four stops in coldest(), then back two, forward one, back to now
+    await page.run(`T.example("bug")`);
+    await page.wait(`document.getElementById("ask").open`);
+    await page.run(`T.click("#ask-yes")`);
+    await page.wait(`document.querySelectorAll(".tab .nm").length === 3`);
+    await page.run(`T.tab("week.c"); T.bp(24); T.key("F8")`);
+    const s = [null, await stopN(1)];
+    assert.match(s[1].state, /^Paused in coldest\(\), week\.c line 24 \(breakpoint\)/);
+    for (let n = 2; n <= 4; n++) { await page.run(`T.key("F7")`); s[n] = await stopN(n); }
+    log("stops: " + s.slice(1).map((x) => x.state.replace(/^Paused in coldest\(\), week\.c /, "")).join(" | "));
+    assert.equal((await page.run("T.hist()")).shown, true);
+    await page.run("T.back(); T.back()");
+    assert.deepEqual(await seen(), { state: "Looking back: " + s[2].state, rows: s[2].rows });
+    assert.equal((await page.run("T.hist()")).at, "stop 2 of 4");
+    await page.run("T.fwd()");
+    assert.deepEqual(await seen(), { state: "Looking back: " + s[3].state, rows: s[3].rows });
+    await page.run("T.now()");
+    assert.deepEqual(await seen(), s[4]);
+
+    // 2. while looking back, Next line goes forward through what was kept; at now it runs the program again
+    await page.run(`T.back(); T.key("F7")`);
+    assert.deepEqual(await seen(), s[4]);
+    assert.equal((await page.run("T.hist()")).at, "stop 4 of 4");
+    await page.run(`T.key("F7")`);
+    s[5] = await stopN(5);
+    assert.notEqual(s[5].state, s[4].state);
+
+    // 3. Stop while looking back: the console is the whole run plus [stopped], not the past moment
+    await page.run(`T.back(); T.key("F8", { shiftKey: true })`);
+    await state("/^Stopped/");
+    const out = await page.run("T.out()");
+    assert.match(out, /^Warmest: 24\n[\s\S]*\n\[stopped\]\n$/);
+
+    // 4. the history outlives the program; an edit clears it and leaves no arrow on the code
+    assert.equal((await page.run("T.hist()")).shown, true);
+    await page.run("T.back()");
+    assert.equal(await page.run("T.state()"), "Looking back: " + s[5].state);
+    assert.ok(!(await page.run("T.out()")).includes("[stopped]"), "the console shows that moment, before the Stop");
+    await page.run(`T.setCode("int main(void)\\n{\\n    return 0;\\n}\\n")`);
+    assert.equal((await page.run("T.hist()")).shown, false);
+    assert.equal(await page.run(`document.getElementById("pc").style.display`), "none");
+    log("OK");
+    return true;
+  } catch (e) {
+    console.log(`[${name}] FAILED: ${e.message}`);
+    console.log("state:", await page.run("typeof T === 'object' ? T.state() + ' || chip ' + T.chip() : document.title").catch(() => "?"));
+    console.log("console:", JSON.stringify(await page.run("typeof T === 'object' ? T.out().slice(-300) : ''").catch(() => "?")));
+    console.log(page.logs.slice(-10).join("\n"));
+    await page.shot(`${shots}${name}-FAILED.png`).catch(() => {});
+    return false;
+  } finally { await page.close().catch(() => {}); }
 }
 
 // What a public page meets: programs that never end, programs that print without end, a crash, and the
@@ -332,6 +403,10 @@ let ok = true;
 if (which === "gcc" || which === "all") ok = (await scenario("gcc", "", "gcc")) && ok;
 if (which === "lite" || which === "all") ok = (await scenario("lite", "?engine=lite", "lite")) && ok;
 if (which === "rough" || which === "all") ok = (await rough()) && ok;
+if (which === "history" || which === "all") {
+  ok = (await history("history-gcc", "", "gcc")) && ok;
+  ok = (await history("history-lite", "?engine=lite", "lite")) && ok;
+}
 if (server && (which === "offline" || which === "all")) ok = (await offline()) && ok;
 server?.close();
 console.log(ok ? "BROWSER TESTS OK" : "BROWSER TESTS FAILED");

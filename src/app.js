@@ -31,6 +31,12 @@ let prevVals = new Map(), curVals = new Map();     // watch values at the previo
 const folded = new Map();        // watch tree: path -> opened by hand?
 let marks = new Map();           // file -> Map(line -> "error" | "warning") from the last build
 let lines = 1, charW = 8, tabOut = false, shownLine = 0;
+// looking back (see keep() and show())
+let hist = [];                   // the stops of this run, oldest first, each as it was on screen
+let at = -1;                     // the kept stop shown while looking back; -1 = now
+let newStop = false;             // the program stopped and that stop is not kept yet
+let nowSays = null;              // the status line of now, kept while looking back
+let rawLog = "", rawBase = 0;    // what this run wrote to the console, to draw it as it was; rawBase = how much was cut off the front
 
 function fresh(files) { return { files: files.map((f) => ({ name: f.name, text: f.text })), cur: 0, bps: [], watches: [], flags: DEFAULT_FLAGS, bottom: Math.round(Math.min(210, Math.max(130, window.innerHeight * 0.27))) }; }
 function load() {
@@ -149,6 +155,7 @@ $("tabs").addEventListener("keydown", (e) => {
 function replaceProject(files) {
   st = Object.assign(fresh(files), { watches: st.watches, bottom: st.bottom, flags: st.flags });
   built = null; marks = new Map();
+  forget();
   renderTabs(); loadEditor(); renderBuild(); renderWatches(); save();
   setState("Ready");
 }
@@ -255,6 +262,7 @@ function followCaret() {
   else if (x + 3 * charW > ed.scrollLeft + ed.clientWidth) ed.scrollLeft = x + 6 * charW - ed.clientWidth;
 }
 $("src").addEventListener("input", () => {
+  forget();                // the kept stops belong to the code as it was
   const ta = $("src"), f = file(), n = countLines(ta.value), delta = n - lines;
   if (delta) {             // lines were added or removed: breakpoints below move along with their code
     const caret = countLines(ta.value.slice(0, ta.selectionStart)), seen = new Set();
@@ -309,11 +317,17 @@ function flushOutput() {
   if (!outBuf) return;
   const text = outBuf;
   outBuf = "";
+  toTerm(text);
+}
+// the only way into the console: what is written is also logged, so a past moment can be drawn again
+function toTerm(text) {
+  rawLog += text;
+  if (rawLog.length > 2000000) { const cut = rawLog.length - 1500000; rawLog = rawLog.slice(cut); rawBase += cut; }
   term.write(text);
 }
 const handlers = {
   output,
-  clear: () => { outBuf = ""; term.clear(); },
+  clear: () => { outBuf = ""; rawLog += "\x1bc"; term.clear(); },
   state: (s) => onState(s),
   lost: (why) => {
     engine = null;
@@ -451,7 +465,7 @@ const term = new TermBuffer({
   line(text) { lineNode.data = text; $("out").scrollTop = $("out").scrollHeight; },
   clear() { doneNode.data = ""; lineNode.data = ""; },
 });
-const print = (text) => { flushOutput(); term.write(text); };      // the page's own lines come after what the program printed so far
+const print = (text) => { flushOutput(); toTerm(text); };      // the page's own lines come after what the program printed so far
 function wantInput(on) {
   const inp = $("in");
   if (inp.disabled === !on) return;
@@ -473,8 +487,9 @@ $("in").addEventListener("keydown", (e) => {
 
 // ---------- running and debugging ----------
 async function start(mode) {
+  forget();
   if (!(await build())) return;
-  outBuf = "";
+  outBuf = ""; rawLog = ""; rawBase = 0;
   term.clear();
   showBottom("console");
   prevVals = new Map(); curVals = new Map();
@@ -487,6 +502,7 @@ async function start(mode) {
   await engine.start(mode, st.bps);
 }
 function endSession(text, kind) {
+  toNow();                 // the kept stops stay, to look back at after the end
   if (engine) engine.stop().catch(() => {});
   active = false; phase = ""; waiting = false; stop = null; frames = []; frameSel = 0; vars = { args: [], locals: [] }; watchVals = [];
   setState(text, kind);
@@ -495,6 +511,7 @@ function endSession(text, kind) {
 // what the engine reports about the running program
 function onState(s) {
   if (!active) return;               // a late word from a session that was stopped
+  toNow();
   const hex = (n) => `0x${(n >>> 0).toString(16).toUpperCase()}`;
   switch (s.state) {
     case "running":
@@ -502,7 +519,7 @@ function onState(s) {
       setState(waiting ? "The program waits for input: type it in the console below" : "Running…", waiting ? "wait" : "run");
       break;
     case "paused":
-      phase = "paused";
+      phase = "paused"; newStop = true;
       stop = { file: s.file, line: s.line, crash: false };
       frameSel = s.frame || 0;
       prevVals = curVals;
@@ -521,7 +538,7 @@ function onState(s) {
         if (at) goTo(at.file, at.line, true);
         return;
       }
-      phase = "error";
+      phase = "error"; newStop = true;
       stop = { file: s.file, line: s.line, crash: true };
       frameSel = s.frame || 0;
       prevVals = curVals;
@@ -547,6 +564,11 @@ function count(name) {
 async function act(a) {
   const always = a === "stop" || a === "bp" || a === "pause";      // these make sense while a start is still under way
   if (working && !always) return;
+  if (looking()) {                   // the forward keys walk through the kept stops; anything else comes back to now first
+    if (a === "next" || a === "step" || a === "out") return move(1);
+    toNow();
+    if (a === "debug") return;
+  }
   const paused = live(), busy = active && phase === "running";
   try {
     switch (a) {
@@ -573,9 +595,9 @@ function refresh() {
   wantInput(busy && !!engine && (engine.name !== "lite" || waiting));
   if (busy && waiting) $("in").focus({ preventScroll: true });
   renderTabs();
-  if (!live()) { frames = []; vars = { args: [], locals: [] }; watchVals = []; }
-  renderWatches(); renderStack(); placeMark();
-  if (live()) inspect();
+  if (!live() && !looking()) { frames = []; vars = { args: [], locals: [] }; watchVals = []; }
+  renderWatches(); renderStack(); placeMark(); renderHist();
+  if (live() && !looking()) inspect();
 }
 // asks the engine for the call stack and the values at this stop; the answer is shown if nothing moved meanwhile
 async function inspect() {
@@ -585,6 +607,7 @@ async function inspect() {
     if (my !== epoch || !live()) return;
     frames = fr; vars = v; watchVals = ws;
     renderWatches(); renderStack(); placeMark();
+    keep();
   } catch (e) { if (my === epoch && live()) console.error(e); }      // the program moved on under the question: the next stop asks again
 }
 $("keys").addEventListener("click", (e) => { const b = e.target.closest("[data-act]"); if (b && !b.disabled) act(b.dataset.act); });
@@ -599,7 +622,7 @@ document.addEventListener("keydown", (e) => {
 
 // ---------- watches ----------
 function renderWatches() {
-  const on = live();
+  const on = live() || looking();
   let html = on ? "" : '<p class="hint">The variables show up here when the program is paused. Click a line number to set a breakpoint, then press Debug.</p>';
   curVals = new Map();
   const group = (title, nodes, none) => { html += `<div class="grp"><h3>${title}</h3>${nodes.length ? nodes.map((n) => row(n, title, 0)).join("") : `<p class="none">${none}</p>`}</div>`; };
@@ -642,7 +665,7 @@ $("watch-form").addEventListener("submit", (e) => {
   if (!st.watches.includes(v)) st.watches.push(v);
   $("watch-in").value = "";
   renderWatches(); save();
-  if (live()) inspect();
+  if (live() && !looking()) inspect();
 });
 function renderStack() {
   $("stack").innerHTML = frames.length
@@ -651,13 +674,85 @@ function renderStack() {
 }
 $("stack").addEventListener("click", (e) => {
   const b = e.target.closest("[data-fr]");
-  if (!b || !live()) return;
+  if (!b || !live() || looking()) return;          // a kept stop has only the shown function's variables
   frameSel = +b.dataset.fr;
   prevVals = new Map();          // another function's variables: nothing "changed"
   renderStack();
   if (frames[frameSel].file) goTo(frames[frameSel].file, frames[frameSel].line);
   inspect();
 });
+
+// ---------- looking back ----------
+// Every stop is kept as it was on screen. Looking back puts a kept stop into the same variables the page draws from
+// (stop, frames, vars, …) and draws the console again from the log up to that moment. Nothing runs meanwhile.
+const looking = () => at >= 0;
+const last = () => (live() ? hist.length - 1 : hist.length);       // the place in the history that means "now"
+// called once a stop's values are on screen; a second look at the same stop (a new watch, another frame) replaces it
+function keep() {
+  flushOutput();
+  const k = { stop, frames, frameSel, vars, watches: new Map(st.watches.map((w, i) => [w, watchVals[i]])), vals: curVals,
+    out: rawBase + rawLog.length, text: $("state").textContent, kind: $("state").dataset.kind };
+  if (newStop || !hist.length) hist.push(k); else hist[hist.length - 1] = k;
+  newStop = false;
+  renderHist();
+}
+function bring(k, prev, upto) {
+  ({ stop, frames, frameSel, vars } = k);
+  watchVals = st.watches.map((w) => k.watches.get(w));       // a watch added later has no value back then
+  prevVals = prev ? prev.vals : new Map();
+  renderWatches(); renderStack(); placeMark();
+  if (stop) goTo(stop.file, stop.line);
+  drawConsole(upto);
+}
+function show(i) {
+  if (!looking()) { flushOutput(); nowSays = { text: $("state").textContent, kind: $("state").dataset.kind }; }
+  at = i;
+  const k = hist[i];
+  bring(k, hist[i - 1], k.out);
+  setState("Looking back: " + k.text, k.kind);
+  renderHist();
+}
+function toNow() {
+  if (!looking()) return;
+  at = -1;
+  setState(nowSays.text, nowSays.kind);
+  if (live()) bring(hist[hist.length - 1], hist[hist.length - 2], rawBase + rawLog.length);
+  else {
+    stop = null; frames = []; frameSel = 0; vars = { args: [], locals: [] }; watchVals = []; prevVals = new Map();
+    renderWatches(); renderStack(); placeMark(); drawConsole(rawBase + rawLog.length);
+  }
+  renderHist();
+}
+function forget() { toNow(); hist = []; newStop = false; renderHist(); }
+function move(d) {
+  if (working || (active && phase === "running") || !hist.length) return;
+  const q = (looking() ? at : last()) + d;
+  if (q < 0) return;
+  if (q >= last()) toNow(); else show(q);
+}
+// the console as it was when `upto` characters had been written in this run
+function drawConsole(upto) {
+  let done = rawBase ? "(Earlier output is no longer kept.)\n" : "", line = "";
+  const t = new TermBuffer({ append: (x) => { done += x; }, line: (x) => { line = x; }, clear: () => { done = ""; line = ""; } });
+  if (upto > rawBase) t.write(rawLog.slice(0, upto - rawBase));
+  doneNode.data = done.length > 300000 ? done.slice(-200000) : done;
+  lineNode.data = line;
+  $("out").scrollTop = $("out").scrollHeight;
+}
+function renderHist() {
+  const n = last(), pos = looking() ? at : n, off = working || (active && phase === "running");
+  $("hist").hidden = n < 1;
+  $("h-pos").max = String(Math.max(n, 1));
+  $("h-pos").value = String(pos);
+  $("h-at").textContent = pos >= hist.length ? "end" : `stop ${pos + 1} of ${hist.length}`;
+  $("h-pos").disabled = off;
+  $("h-back").disabled = off || pos <= 0;
+  $("h-fwd").disabled = $("h-now").disabled = off || !looking();
+}
+$("h-back").addEventListener("click", () => move(-1));
+$("h-fwd").addEventListener("click", () => move(1));
+$("h-now").addEventListener("click", () => toNow());
+$("h-pos").addEventListener("input", (e) => { const v = +e.target.value; if (v >= last()) toNow(); else show(v); });
 
 // ---------- console height ----------
 function setBottom(px) {

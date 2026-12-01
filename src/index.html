@@ -40,6 +40,13 @@
   <button class="text" id="notice-do" hidden>Reload the page</button>
   <button class="text" id="notice-x" aria-label="Close this message">×</button>
 </div>
+<div class="hist" id="hist" role="toolbar" aria-label="Look back through this run" hidden>
+  <button class="text" id="h-back" title="Show the stop before this one">◀ Back</button>
+  <input type="range" id="h-pos" min="0" max="1" step="1" value="1" aria-label="Which stop to show">
+  <button class="text" id="h-fwd" title="Show the next stop">Forward ▶</button>
+  <span id="h-at" aria-live="polite"></span>
+  <button class="text" id="h-now" title="Show the program as it is now">Back to now</button>
+</div>
 <main id="app">
   <section class="editor-pane" aria-label="Source code">
     <div class="tabbar">
