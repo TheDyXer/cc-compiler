@@ -340,6 +340,12 @@ fetches the missing parts in steps of 4 MiB and posts progress back.
 | `/img/cc-HASH.bin` | The disk image; HASH is over its bytes | For good |
 | `/vendor/unkernel-VERSION/` | unkernel's loader and `kernel.bin` (the WebAssembly kernel) | For good |
 
+Two more addresses are not files of the build: `/u/m.js` and `/u/api/m`. The web server passes them to a
+self-hosted [Umami](https://umami.is) (the analytics: its tracker script, and the address the script reports to).
+They sit under the site's own origin so the content security policy and cross-origin isolation allow them, and the
+service worker leaves them alone. The page reports clicks on Build, Run and Debug through `count()` in
+[`src/app.js`](../src/app.js); where the script is missing (a copy of the site, a blocker, offline) nothing happens.
+
 `index.html` is rewritten to point into `/b/HASH/`, so a visitor can never run an old script against a new image.
 The two big files end in `.bin` because Cloudflare keeps that extension at its edge by default. The pages you are
 reading are made by the same build from `docs/*.md` ([`tools/md.mjs`](../tools/md.mjs)).

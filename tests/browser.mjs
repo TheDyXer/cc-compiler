@@ -120,7 +120,7 @@ async function scenario(name, query, engineKind) {
     await page.shot(`${shots}${name}-5-phone.png`);
     // on the live site Cloudflare adds two scripts of its own to the page (analytics beacon, bot check); the site's
     // content policy blocks both on purpose, and Chrome reports each block as an error
-    const bad = page.logs.filter((l) => /^(EXCEPTION|error)/.test(l) && !/favicon|cloudflareinsights|Executing inline script violates/.test(l));
+    const bad = page.logs.filter((l) => /^(EXCEPTION|error)/.test(l) && !/favicon|cloudflareinsights|Executing inline script violates|\/u\/m\.js/.test(l));      // u/m.js: the analytics script, only on the real server
     assert.deepEqual(bad, [], "nothing went wrong in the page's console");
     log("OK");
     return true;

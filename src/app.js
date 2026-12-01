@@ -370,6 +370,7 @@ function boot() {
     }
     await loadScript(new URL("./cc-lite.js", import.meta.url).href);
     chip("Lite interpreter", "lite");
+    count(lite ? "Lite engine (asked for)" : "Lite engine (fallback)");
     return new LiteEngine(self.CC, handlers);
   })();
   booting.then((e) => {
@@ -538,16 +539,21 @@ function pauseNote(s) {
   if (s.reason !== "breakpoint") return s.returned ? `. ${s.returned.fn}() returned ${s.returned.value}` : "";
   return " (breakpoint)";
 }
+// The site's analytics (Umami, /u/m.js in index.html) counts these clicks by name. Where that script is not loaded
+// (a copy of this site, a blocker, offline) there is no window.umami and nothing happens.
+function count(name) {
+  try { self.umami?.track(name, { engine: engine ? engine.name : "starting" }); } catch { /* never in the way of the page */ }
+}
 async function act(a) {
   const always = a === "stop" || a === "bp" || a === "pause";      // these make sense while a start is still under way
   if (working && !always) return;
   const paused = live(), busy = active && phase === "running";
   try {
     switch (a) {
-      case "build": working = true; await build(); showBottom("build"); break;
-      case "run": working = true; await start("run"); break;
-      case "debug": if (paused) await engine.resume("continue"); else if (!busy) { working = true; await start("continue"); } break;
-      case "next": case "step": if (paused) await engine.resume(a); else if (!busy) { working = true; await start("step"); } break;
+      case "build": working = true; count("Build"); await build(); showBottom("build"); break;
+      case "run": working = true; count("Run"); await start("run"); break;
+      case "debug": if (paused) await engine.resume("continue"); else if (!busy) { working = true; count("Debug"); await start("continue"); } break;
+      case "next": case "step": if (paused) await engine.resume(a); else if (!busy) { working = true; count("Debug"); await start("step"); } break;
       case "out": if (paused) await engine.resume("out"); break;
       case "pause": if (busy && engine) await engine.pause(); break;
       case "stop": if (active) { print("\n[stopped]\n"); endSession("Stopped"); } break;
@@ -688,13 +694,12 @@ $("opts").addEventListener("close", () => {
   setState("Compiler options saved. They are used from the next Build");
 });
 
-// "Keep everything for offline use": the service worker fetches the rest of the disk image and reports back
-$("offline-btn").addEventListener("click", async () => {
-  const say = (t) => { $("offline-say").textContent = t; };
+// "Keep everything for offline use": the service worker fetches the rest of the disk image and reports back.
+// Says how it goes through say(), and tells whether it worked.
+async function keepAll(say) {
   try {
     const sw = navigator.serviceWorker && navigator.serviceWorker.controller;
-    if (!sw) return say("This browser does not keep files for this page (a private window, or storage is switched off).");
-    $("offline-btn").disabled = true;
+    if (!sw) { say("This browser does not keep files for this page (a private window, or storage is switched off)."); return false; }
     const { IMAGE } = await import("./build.js");
     const size = +/\/(\d+)$/.exec((await fetch(IMAGE, { headers: { Range: "bytes=0-0" } })).headers.get("Content-Range") || "")?.[1];
     await fetch(new URL("./cc-lite.js", import.meta.url)).catch(() => {});       // the fallback engine, for a browser that needs it
@@ -710,7 +715,12 @@ $("offline-btn").addEventListener("click", async () => {
       sw.postMessage({ type: "keep-all", path: IMAGE, size });
     });
     say("Done. This page now opens and works in this browser without internet.");
-  } catch (e) { say(`That did not work: ${e.message}. Try again with a working connection.`); $("offline-btn").disabled = false; }
+    return true;
+  } catch (e) { say(`That did not work: ${e.message}. Try again with a working connection.`); return false; }
+}
+$("offline-btn").addEventListener("click", async () => {
+  $("offline-btn").disabled = true;
+  if (!await keepAll((t) => { $("offline-say").textContent = t; })) $("offline-btn").disabled = false;
 });
 
 // ---------- start ----------
@@ -724,3 +734,8 @@ setBottom(st.bottom);
 loadEditor(); renderBuild(); refresh();
 setState("Ready. Press Run (F9), or click a line number and press Debug (F8)");
 boot();
+// tmp.colombus.fun/cd sends a tab here with #offline: keep everything, then close the tab. The compiler starts
+// first, so its own files are kept on the way. A tab the browser will not let a page close stays open on "Done".
+if (location.hash === "#offline") booting.catch(() => {}).then(async () => {
+  if (await keepAll((t) => setState(t, "wait"))) { setState("Done. This page now works in this browser without internet. You can close this tab"); window.close(); }
+});

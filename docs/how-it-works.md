@@ -209,9 +209,10 @@ Everything. The files of the site are downloaded; nothing is sent back. The Linu
 Your project (files, breakpoints, watches, options) is kept in the browser's local storage for this site, and
 "Save file" downloads a file to your disk.
 
-The server counts page views, as any web server can: the time, the page, the browser and the page that linked here,
-with the visitor's address cut short before it is written down. The page itself carries no tracking script, sets no
-cookies and loads nothing from other sites.
+The site counts its visitors with [Umami](https://umami.is), an open-source analytics tool that runs on the site's
+own server. The page loads its small script from this site's own address, and it reports page views and clicks on
+Build, Run and Debug, along with the browser, the screen size and the country. It sets no cookies, and nothing
+goes to an outside company. The page loads nothing from other sites.
 
 ## How we know it behaves like the real tools
 
