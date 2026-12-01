@@ -147,7 +147,7 @@ async function history(name, query, engineKind) {
   const log = (m) => console.log(`[${name} ${((Date.now() - t0) / 1000).toFixed(1)}s] ${m}`);
   const state = (re, ms = 30000) => page.wait(`${re}.test(T.state()) && T.state()`, ms);
   // the n-th stop is kept once its values are on screen
-  const stopN = async (n) => { await page.wait(`T.hist().at === "stop ${n} of ${n}"`, 20000); return { state: await page.run("T.state()"), rows: await page.run("T.rows(2)") }; };
+  const stopN = async (n, ms = 20000) => { await page.wait(`T.hist().at === "stop ${n} of ${n}"`, ms); return { state: await page.run("T.state()"), rows: await page.run("T.rows(2)") }; };
   const seen = async () => ({ state: await page.run("T.state()"), rows: await page.run("T.rows(2)") });
   try {
     await page.wait("document.readyState === 'complete'");
@@ -160,7 +160,7 @@ async function history(name, query, engineKind) {
     await page.run(`T.click("#ask-yes")`);
     await page.wait(`document.querySelectorAll(".tab .nm").length === 3`);
     await page.run(`T.tab("week.c"); T.bp(24); T.key("F8")`);
-    const s = [null, await stopN(1)];
+    const s = [null, await stopN(1, 90000)];          // the first Debug of a visit fetches gdb (slow over the internet)
     assert.match(s[1].state, /^Paused in coldest\(\), week\.c line 24 \(breakpoint\)/);
     for (let n = 2; n <= 4; n++) { await page.run(`T.key("F7")`); s[n] = await stopN(n); }
     log("stops: " + s.slice(1).map((x) => x.state.replace(/^Paused in coldest\(\), week\.c /, "")).join(" | "));
