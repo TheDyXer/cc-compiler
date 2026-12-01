@@ -260,6 +260,90 @@ async function history(name, query, engineKind) {
       await page.run(`T.key("F8", { shiftKey: true })`);
       await state("/^Stopped/", 5000);
     }
+
+    // ---- what the review found ----
+    const loop = "int main(void)\n{\n    volatile long n = 0;\n    while (1)\n    {\n        n++;\n    }\n    return 0;\n}\n";
+    // 9. the bar works after a Build, and Open files over a tab clears the history
+    await example("bug", 3);
+    await page.run(`T.tab("week.c"); T.bp(24); T.key("F8")`);
+    await stopN(1);
+    await page.run(`T.key("F7")`);
+    await stopN(2);
+    await page.run(`T.key("F9", { ctrlKey: true })`);
+    await state("/^Build finished/");
+    assert.equal(await page.run(`document.getElementById("h-back").disabled`), false, "Back works after a Build");
+    await page.run(`T.click("#clear-bp")`);
+    await page.run(`const dt = new DataTransfer(); dt.items.add(new File(["int main(void)\\n{\\n    return 1;\\n}\\n"], "week.c")); const i = document.getElementById("open-in"); i.files = dt.files; i.dispatchEvent(new Event("change"))`);
+    await page.wait(`document.getElementById("hist").hidden`, 5000);
+
+    // 10. a screen reader hears Visualize once, the slider says which stop, focus stays in the bar
+    await example("hello", 1);
+    await page.run(`window.SAID = []; new MutationObserver(() => SAID.push(T.state())).observe(document.getElementById("state"), { childList: true, characterData: true, subtree: true }); T.vis()`);
+    await state("/^Finished/", 60000);
+    const seq = (await page.run("SAID")).filter((t, i, a) => t !== a[i - 1]);
+    assert.equal(seq.filter((t) => /^Visualize/.test(t)).length, 1, JSON.stringify(seq.slice(0, 8)));
+    assert.ok(!seq.some((t) => /^(Paused|Running)/.test(t)), JSON.stringify(seq.slice(0, 8)));
+    assert.equal(await page.run(`document.getElementById("h-pos").getAttribute("aria-valuetext")`), (await page.run("T.hist()")).at);
+    assert.ok(await page.run(`!!document.querySelector("#h-back [aria-hidden]") && !!document.querySelector("#h-fwd [aria-hidden]")`), "the arrows are not read out");
+    await page.run(`T.back(); document.getElementById("h-now").focus(); T.now()`);
+    assert.equal(await page.run("document.activeElement.id"), "h-pos", "focus stays in the bar when its button turns off");
+
+    if (engineKind === "gcc") {
+      // 11. Pause right after a stop, before its values arrive: the recording ends there and the keys come back
+      await page.run(`T.setCode(${JSON.stringify(loop)})`);
+      await page.run(`window.STOPS = 0; window.PZ = new MutationObserver(() => { if (document.getElementById("pc").style.display === "none" || !document.getElementById("in").disabled) return; if (++STOPS === 3) { PZ.disconnect(); T.click('.key[data-act="pause"]'); } }); PZ.observe(document.getElementById("pc"), { attributes: true }); T.vis()`);
+      const p11 = await state("/^Paused in main\\(\\)/", 15000);
+      await new Promise((r) => setTimeout(r, 1000));
+      assert.equal(await page.run("T.state()"), p11, "the recording ended at the Pause");
+      assert.equal(await page.run(`document.querySelector('.key[data-act="next"]').disabled`), false, "the keys work again");
+      await page.run(`T.key("F8", { shiftKey: true })`);
+      await state("/^Stopped/", 5000);
+
+      // 12. Back while a stop's values are still on their way: ignored, and the history stays right
+      await example("bug", 3);
+      await page.run(`T.tab("week.c"); T.bp(24); T.key("F8")`);
+      await stopN(1);
+      await page.run(`T.key("F7")`);
+      const r2 = await stopN(2);
+      await page.run(`window.BK = new MutationObserver(() => { if (document.getElementById("pc").style.display === "none") return; BK.disconnect(); T.back(); }); BK.observe(document.getElementById("pc"), { attributes: true }); T.key("F7")`);
+      await stopN(3);
+      const r3 = await seen();
+      assert.ok(!/^Looking back/.test(r3.state), r3.state);
+      const pcLine = await page.run(`Math.round(parseFloat(/translateY\\(([-\\d.]+)px\\)/.exec(document.getElementById("pc").style.transform)[1]) / 21) + 1`);
+      assert.equal(pcLine, +/line (\d+)/.exec(r3.state)[1], "the arrow is on the line the status names");
+      await page.run("T.back()");
+      assert.deepEqual(await seen(), { state: "Looking back: " + r2.state, rows: r2.rows });
+      await page.run(`T.key("F8", { shiftKey: true })`);
+      await state("/^Stopped/", 5000);
+      await page.run(`T.click("#clear-bp")`);
+
+      // 13. a line number clicked while Visualize steps over a slow line: the breakpoint waits for the end of the
+      //     recording, and no step is skipped
+      await example("hello", 1);
+      await page.run(`T.setCode(${JSON.stringify("#include <unistd.h>\nint main(void)\n{\n    int a = 1;\n    usleep(800000);\n    a = 2;\n    a = 3;\n    a = 4;\n    return a;\n}\n")})`);
+      await page.run("T.vis()");
+      await state("/^Finished/", 60000);
+      const n0 = await page.run(`+document.getElementById("h-pos").max`);
+      await page.run("T.vis()");
+      await page.wait(`T.hist().at === "2 steps kept"`, 30000);       // stopped on the usleep line: the next step takes 0.8 s
+      await new Promise((r) => setTimeout(r, 300));
+      await page.run("T.bp(8)");
+      await state("/^Finished/", 60000);
+      assert.equal(await page.run(`+document.getElementById("h-pos").max`), n0, `as many steps as without the click (${n0})`);
+      await page.run(`T.click("#clear-bp")`);
+    } else {
+      // 14. Lite runs a quick step at once, inside the call: Visualize must still give the page a turn now and then
+      //     (it draws, and Stop is heard). Also the 1,000-step limit.
+      const quick = "int main(void)\n{\n    long s = 0;\n    for (int i = 0; i < 100000; i++)\n    {\n        s += i;\n    }\n    return 0;\n}\n";
+      await page.run(`T.setCode(${JSON.stringify(quick)}); window.BEAT = [performance.now()]; window.HB = setInterval(() => BEAT.push(performance.now()), 5); T.vis()`);
+      await state("/^Visualize kept 1000 steps/", 30000);
+      const gap = await page.run(`clearInterval(HB); BEAT.push(performance.now()); Math.round(Math.max(...BEAT.slice(1).map((t, i) => t - BEAT[i])))`);
+      log(`Lite Visualize: 1,000 quick steps; the page's longest freeze was ${gap} ms`);
+      assert.ok(gap < 150, `${gap} ms`);
+      assert.equal((await page.run("T.hist()")).at, "stop 1000 of 1000");
+      await page.run(`T.key("F8", { shiftKey: true })`);
+      await state("/^Stopped/", 10000);
+    }
     log("OK");
     return true;
   } catch (e) {

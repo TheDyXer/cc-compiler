@@ -40,6 +40,8 @@ let rawLog = "", rawBase = 0;    // what this run wrote to the console, to draw 
 let stopSays = null;             // the status line of the latest stop, as kept with it
 const VIS_MAX = 1000;            // Visualize keeps at most this many steps, then leaves the program paused there
 let rec = 0;                     // steps Visualize may still keep; 0 = not recording
+let turn = 0;                    // when Visualize last let the page draw (performance.now())
+let bpsLater = false;            // breakpoints changed while Visualize recorded: they reach the debugger when it ends
 
 function fresh(files) { return { files: files.map((f) => ({ name: f.name, text: f.text })), cur: 0, bps: [], watches: [], flags: DEFAULT_FLAGS, bottom: Math.round(Math.min(210, Math.max(130, window.innerHeight * 0.27))) }; }
 function load() {
@@ -66,7 +68,8 @@ function save() {
 const file = () => st.files[st.cur];
 const live = () => active && (phase === "paused" || phase === "error");
 
-function setState(text, kind) { $("state").textContent = text; $("state").dataset.kind = kind || "idle"; }
+// the status line is read out by screen readers (aria-live): the same text again is not written again
+function setState(text, kind) { if ($("state").textContent !== text) $("state").textContent = text; $("state").dataset.kind = kind || "idle"; }
 
 // a yes/no question inside the page (a browser confirm() box would freeze the tab)
 function ask(text, yes) {
@@ -180,6 +183,7 @@ $("open-in").addEventListener("change", async (e) => {
   }
   e.target.value = "";
   if (last < 0) return;
+  forget();                // a file may have replaced the code of a tab
   st.cur = last;
   renderTabs(); loadEditor(); save();
 });
@@ -295,7 +299,12 @@ $("src").addEventListener("keydown", (e) => {
   tabOut = false;
 });
 $("src").addEventListener("keyup", (e) => { if (/^(Arrow|Page|Home|End)/.test(e.key)) followCaret(); });
-function pushBreakpoints() { if (active && engine) engine.setBreakpoints(st.bps).catch(fail); }
+// gdb stops a running program to place a breakpoint and then lets it run on, which would skip what Visualize keeps
+function pushBreakpoints() {
+  if (!active || !engine) return;
+  if (rec) { bpsLater = true; return; }
+  engine.setBreakpoints(st.bps).catch(fail);
+}
 $("clear-bp").addEventListener("click", () => { st.bps = []; pushBreakpoints(); renderGutter(); save(); });
 $("gut").addEventListener("click", (e) => { const row = e.target.closest(".ln"); if (row) toggleBp(+row.dataset.l); });
 function toggleBp(line) {
@@ -508,7 +517,7 @@ async function start(mode) {
 function endSession(text, kind) {
   toNow();                 // the kept stops stay, to look back at after the end
   if (engine) engine.stop().catch(() => {});
-  active = false; phase = ""; waiting = false; stop = null; frames = []; frameSel = 0; vars = { args: [], locals: [] }; watchVals = []; rec = 0;
+  active = false; phase = ""; waiting = false; stop = null; frames = []; frameSel = 0; vars = { args: [], locals: [] }; watchVals = []; rec = 0; newStop = false;
   setState(text, kind);
   refresh();
 }
@@ -551,7 +560,7 @@ function onState(s) {
     }
   }
   if (stop) stopSays = { text: $("state").textContent, kind: $("state").dataset.kind };
-  if (rec && !waiting) setState(`Visualize: keeping step ${hist.length + 1}…`, "run");
+  if (rec && !waiting) setState("Visualize: keeping every step. If the program asks for input, type it below", "run");     // one text for the whole recording; the bar counts the steps
   refresh();
   if (stop) goTo(stop.file, stop.line);
 }
@@ -584,12 +593,19 @@ async function act(a) {
       case "debug": if (paused) await engine.resume("continue"); else if (!busy) { working = true; count("Debug"); await start("continue"); } break;
       case "next": case "step": if (paused) await engine.resume(a); else if (!busy) { working = true; count("Debug"); await start("step"); } break;
       case "out": if (paused) await engine.resume("out"); break;
-      // Pause ends a Visualize run; the engine itself knows whether the step it was sent is still running
-      case "pause": { const was = rec; rec = 0; if ((busy || was) && engine) await engine.pause(); break; }
+      // Pause ends a Visualize run; the engine itself knows whether the step it was sent is still running. Paused
+      // between two steps, no new stop will come to say so: the keys and the status line come back here.
+      case "pause": {
+        const was = rec;
+        rec = 0;
+        if (was && live()) { setState(stopSays.text, stopSays.kind); refresh(); }
+        if ((busy || was) && engine) await engine.pause();
+        break;
+      }
       case "stop": if (active) { print("\n[stopped]\n"); endSession("Stopped"); } break;
       case "bp": if ($("src") === document.activeElement) toggleBp(countLines($("src").value.slice(0, $("src").selectionStart))); break;
     }
-  } catch (e) { fail(e); } finally { if (!always) working = false; }
+  } catch (e) { fail(e); } finally { if (!always) { working = false; renderHist(); } }      // the bar is off while working
 }
 function refresh() {
   const busy = active && phase === "running";
@@ -607,17 +623,22 @@ function refresh() {
   if (!live() && !looking()) { frames = []; vars = { args: [], locals: [] }; watchVals = []; }
   renderWatches(); renderStack(); placeMark(); renderHist();
   if (live() && !looking()) inspect();
+  if (bpsLater && !rec && live()) { bpsLater = false; pushBreakpoints(); }
 }
 // asks the engine for the call stack and the values at this stop; the answer is shown if nothing moved meanwhile
 async function inspect() {
   const my = ++epoch, sel = frameSel;
   try {
     const [fr, v, ws] = await Promise.all([engine.stack(), engine.vars(sel), Promise.all(st.watches.map((w) => engine.watch(w, sel)))]);
-    if (my !== epoch || !live()) return;
+    if (my !== epoch || !live() || looking()) return;          // never over a past stop that is on screen
     frames = fr; vars = v; watchVals = ws;
     renderWatches(); renderStack(); placeMark();
     keep();
-  } catch (e) { if (my === epoch && live()) console.error(e); }      // the program moved on under the question: the next stop asks again
+  } catch (e) {          // the program moved on under the question: the next stop asks again
+    if (my !== epoch || !live()) return;
+    console.error(e);
+    if (rec) { rec = 0; setState(stopSays.text, stopSays.kind); refresh(); }      // Visualize cannot go on without the values: it ends here
+  }
 }
 $("keys").addEventListener("click", (e) => { const b = e.target.closest("[data-act]"); if (b && !b.disabled) act(b.dataset.act); });
 const SHORTCUTS = { F8: "debug", "Shift+F8": "stop", F7: "next", "Shift+F7": "step", "Ctrl+F7": "out", F9: "run", "Ctrl+F9": "build", F5: "bp" };
@@ -706,8 +727,12 @@ function keep() {
   newStop = false;
   renderHist();
   if (added && rec > 0) {          // Visualize: on to the next line, until the end or VIS_MAX steps
-    if (--rec > 0) engine.resume("step").catch(fail);
-    else { refresh(); setState(`Visualize kept ${VIS_MAX} steps and stopped here. Go on by hand, or look back with the bar`, "pause"); }
+    if (--rec > 0) {
+      // the Lite engine answers a quick step at once, inside the call: every 30 ms the page gets a turn to draw
+      // and to hear Stop, or a run of quick steps would hold it the whole time
+      const go = () => { if (rec > 0 && live()) engine.resume("step").catch(fail); };
+      if (performance.now() - turn > 30) { turn = performance.now(); setTimeout(go, 0); } else go();
+    } else { refresh(); setState(`Visualize kept ${VIS_MAX} steps and stopped here. Go on by hand, or look back with the bar`, "pause"); }
   }
 }
 function bring(k, prev, upto) {
@@ -754,14 +779,18 @@ function drawConsole(upto) {
   $("out").scrollTop = $("out").scrollHeight;
 }
 function renderHist() {
-  const n = last(), pos = looking() ? at : n, off = working || rec > 0 || (active && phase === "running");
+  // off while the program runs, while Visualize records, and while a new stop's values are still on their way
+  const n = last(), pos = looking() ? at : n, off = working || rec > 0 || newStop || (active && phase === "running");
   $("hist").hidden = n < 1;
   $("h-pos").max = String(Math.max(n, 1));
   $("h-pos").value = String(pos);
-  $("h-at").textContent = pos >= hist.length ? "end" : `stop ${pos + 1} of ${hist.length}`;
+  $("h-at").textContent = rec > 0 ? `${hist.length} steps kept` : pos >= hist.length ? "end" : `stop ${pos + 1} of ${hist.length}`;
+  $("h-pos").setAttribute("aria-valuetext", $("h-at").textContent);
   $("h-pos").disabled = off;
   $("h-back").disabled = off || pos <= 0;
   $("h-fwd").disabled = $("h-now").disabled = off || !looking();
+  const f = document.activeElement;      // a button that just turned off would drop the keyboard focus to the page
+  if (f && f.disabled && $("hist").contains(f) && !off) $("h-pos").focus();
 }
 $("h-back").addEventListener("click", () => move(-1));
 $("h-fwd").addEventListener("click", () => move(1));
