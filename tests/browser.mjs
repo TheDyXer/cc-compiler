@@ -36,6 +36,8 @@ const HELPERS = `window.T = {
   back: () => document.getElementById("h-back").click(),
   fwd: () => document.getElementById("h-fwd").click(),
   now: () => document.getElementById("h-now").click(),
+  vis: () => document.querySelector('.key[data-act="visual"]').click(),
+  slide: (v) => { const p = document.getElementById("h-pos"); p.value = String(v); p.dispatchEvent(new Event("input")); return +p.max; },
 }; true`;
 
 async function scenario(name, query, engineKind) {
@@ -193,6 +195,71 @@ async function history(name, query, engineKind) {
     await page.run(`T.setCode("int main(void)\\n{\\n    return 0;\\n}\\n")`);
     assert.equal((await page.run("T.hist()")).shown, false);
     assert.equal(await page.run(`document.getElementById("pc").style.display`), "none");
+
+    // 5. Visualize keeps every line of a whole run; the slider shows the console as it was at each step
+    const example = async (id, files) => {
+      await page.run(`T.example("${id}")`);
+      await page.wait(`document.getElementById("ask").open`);
+      await page.run(`T.click("#ask-yes")`);
+      await page.wait(`document.querySelectorAll(".tab .nm").length === ${files}`);
+      await state("/^Ready$/");
+    };
+    await example("hello", 1);
+    await page.run("T.vis()");
+    log("Visualize hello: " + (await state("/^Finished/", 60000)));
+    const full = await page.run("T.out()");
+    assert.match(full, /Hello, world!\n1 squared is 1\n[\s\S]*5 squared is 25\n\nProcess returned 0 \(0x0\)\n$/);
+    assert.equal((await page.run("T.hist()")).at, "end");
+    const max = await page.run("T.slide(0)");
+    log(`kept ${max} steps`);
+    assert.ok(max > 10, "every line was kept");
+    assert.match(await page.run("T.state()"), /^Looking back: Paused in main\(\), main\.c line \d+/);
+    assert.equal(await page.run("T.out()"), "");
+    await page.run(`T.slide(${Math.floor(max / 2)})`);
+    const mid = await page.run("T.out()");
+    assert.ok(mid.length > 0 && mid.length < full.length && full.startsWith(mid), JSON.stringify(mid));
+    await page.run("T.now()");
+    assert.equal(await page.run("T.out()"), full);
+
+    // 6. input during Visualize: the recording waits for it, then goes on to the end
+    // between two kept steps the program is paused and the Input line is off, as for a person: type once it is on
+    const answer = async (prompt, text) => {
+      await page.wait(`${prompt}.test(T.out()) && !document.getElementById("in").disabled`, 60000);
+      await page.run(`T.type(${JSON.stringify(text)})`);
+    };
+    await example("input", 1);
+    await page.run("T.vis()");
+    await answer("/Your name: $/", "Ada");
+    await answer("/How many numbers, Ada\\? $/", "2");
+    await answer("/Number 1: $/", "3");
+    await answer("/Number 2: $/", "4.5");
+    log("Visualize with input: " + (await state("/^Finished/", 60000)));
+    assert.match(await page.run("T.out()"), /Your name: Ada\nHow many numbers, Ada\? 2\nNumber 1: 3\nNumber 2: 4\.5\nAverage: 3\.75\n/);
+
+    if (engineKind === "gcc") {          // the Lite interpreter has no Pause key, and the crash text below is gcc's
+      // 7. a loop that never ends: Pause ends the recording and the program stays paused, also inside a one-line loop
+      for (const loop of ["int main(void)\n{\n    volatile long n = 0;\n    while (1)\n    {\n        n++;\n    }\n    return 0;\n}\n", "int main(void)\n{\n    for (;;);\n}\n"]) {
+        await page.run(`T.setCode(${JSON.stringify(loop)}); T.vis()`);
+        await state("/^Visualize/", 30000);
+        await new Promise((r) => setTimeout(r, 2000));
+        await page.run(`T.click('.key[data-act="pause"]')`);
+        const p = await state("/^Paused in main\\(\\)/", 10000);
+        await new Promise((r) => setTimeout(r, 1500));
+        assert.equal(await page.run("T.state()"), p, "the recording ended at the Pause");
+        log(`Pause during Visualize: ${p} (${(await page.run("T.hist()")).at})`);
+        await page.run("T.back()");
+        assert.match(await page.run("T.state()"), /^Looking back: /);
+        await page.run(`T.key("F8", { shiftKey: true })`);
+        await state("/^Stopped/", 5000);
+      }
+      // 8. a crash ends the recording on the crashing line, and Back still works
+      await page.run(`T.setCode(${JSON.stringify('#include <string.h>\nint main(void)\n{\n    char *p = 0;\n    strcpy(p, "boom");\n    return 0;\n}\n')}); T.vis()`);
+      log("Visualize a crash: " + (await state("/^Crashed in .*main\\.c line 5/", 30000)));
+      await page.run("T.back()");
+      assert.match(await page.run("T.state()"), /^Looking back: /);
+      await page.run(`T.key("F8", { shiftKey: true })`);
+      await state("/^Stopped/", 5000);
+    }
     log("OK");
     return true;
   } catch (e) {

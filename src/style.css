@@ -200,6 +200,10 @@ h1 span { margin-left: 6px; color: var(--muted); font: 400 12px/1 var(--ui); let
 .hist[hidden] { display: none; }
 .hist input { flex: 1; max-width: 420px; min-width: 80px; accent-color: var(--yellow); }
 .hist #h-at { min-width: 11ch; color: var(--muted); font-variant-numeric: tabular-nums; }
+@media (max-width: 820px) {
+  .hist { flex-wrap: wrap; gap: 4px 10px; }
+  .hist input { order: 5; flex-basis: 100%; max-width: none; }      /* the slider gets a row of its own, wide enough for a thumb */
+}
 select.text { max-width: 15ch; padding-right: 4px; appearance: auto; }
 .msg { color: inherit; }
 .msg:disabled { cursor: default; }

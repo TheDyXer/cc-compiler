@@ -37,6 +37,9 @@ let at = -1;                     // the kept stop shown while looking back; -1 =
 let newStop = false;             // the program stopped and that stop is not kept yet
 let nowSays = null;              // the status line of now, kept while looking back
 let rawLog = "", rawBase = 0;    // what this run wrote to the console, to draw it as it was; rawBase = how much was cut off the front
+let stopSays = null;             // the status line of the latest stop, as kept with it
+const VIS_MAX = 1000;            // Visualize keeps at most this many steps, then leaves the program paused there
+let rec = 0;                     // steps Visualize may still keep; 0 = not recording
 
 function fresh(files) { return { files: files.map((f) => ({ name: f.name, text: f.text })), cur: 0, bps: [], watches: [], flags: DEFAULT_FLAGS, bottom: Math.round(Math.min(210, Math.max(130, window.innerHeight * 0.27))) }; }
 function load() {
@@ -494,17 +497,18 @@ async function start(mode) {
   showBottom("console");
   prevVals = new Map(); curVals = new Map();
   active = true; phase = "running"; waiting = false; stop = null;
+  rec = mode === "visual" ? VIS_MAX : 0;
   if (mode === "continue" && !st.bps.length) print("(No breakpoints are set, so the program runs to the end. Click a line number to set one.)\n");
   refresh();
   // the engine says "running" itself once the program is; the first Debug of a visit first fetches gdb (a few seconds)
   setState(mode === "run" ? "Starting the program…" : "Starting the debugger…", "run");
   if (mode === "run") $("in").focus({ preventScroll: true });
-  await engine.start(mode, st.bps);
+  await engine.start(rec ? "step" : mode, st.bps);
 }
 function endSession(text, kind) {
   toNow();                 // the kept stops stay, to look back at after the end
   if (engine) engine.stop().catch(() => {});
-  active = false; phase = ""; waiting = false; stop = null; frames = []; frameSel = 0; vars = { args: [], locals: [] }; watchVals = [];
+  active = false; phase = ""; waiting = false; stop = null; frames = []; frameSel = 0; vars = { args: [], locals: [] }; watchVals = []; rec = 0;
   setState(text, kind);
   refresh();
 }
@@ -538,7 +542,7 @@ function onState(s) {
         if (at) goTo(at.file, at.line, true);
         return;
       }
-      phase = "error"; newStop = true;
+      phase = "error"; newStop = true; rec = 0;
       stop = { file: s.file, line: s.line, crash: true };
       frameSel = s.frame || 0;
       prevVals = curVals;
@@ -546,6 +550,8 @@ function onState(s) {
       break;
     }
   }
+  if (stop) stopSays = { text: $("state").textContent, kind: $("state").dataset.kind };
+  if (rec && !waiting) setState(`Visualize: keeping step ${hist.length + 1}…`, "run");
   refresh();
   if (stop) goTo(stop.file, stop.line);
 }
@@ -574,10 +580,12 @@ async function act(a) {
     switch (a) {
       case "build": working = true; count("Build"); await build(); showBottom("build"); break;
       case "run": working = true; count("Run"); await start("run"); break;
+      case "visual": working = true; count("Visualize"); await start("visual"); break;
       case "debug": if (paused) await engine.resume("continue"); else if (!busy) { working = true; count("Debug"); await start("continue"); } break;
       case "next": case "step": if (paused) await engine.resume(a); else if (!busy) { working = true; count("Debug"); await start("step"); } break;
       case "out": if (paused) await engine.resume("out"); break;
-      case "pause": if (busy && engine) await engine.pause(); break;
+      // Pause ends a Visualize run; the engine itself knows whether the step it was sent is still running
+      case "pause": { const was = rec; rec = 0; if ((busy || was) && engine) await engine.pause(); break; }
       case "stop": if (active) { print("\n[stopped]\n"); endSession("Stopped"); } break;
       case "bp": if ($("src") === document.activeElement) toggleBp(countLines($("src").value.slice(0, $("src").selectionStart))); break;
     }
@@ -586,9 +594,10 @@ async function act(a) {
 function refresh() {
   const busy = active && phase === "running";
   const key = (a) => document.querySelector(`.key[data-act="${a}"]`);
-  key("debug").disabled = busy; key("next").disabled = busy; key("step").disabled = busy;
-  key("out").disabled = !(active && phase === "paused");
-  key("pause").disabled = !busy || !engine || engine.name !== "gcc";
+  key("debug").disabled = key("next").disabled = key("step").disabled = busy || rec > 0;
+  key("out").disabled = !(active && phase === "paused") || rec > 0;
+  key("visual").disabled = rec > 0;
+  key("pause").disabled = !(busy || rec > 0) || !engine || engine.name !== "gcc";
   key("stop").disabled = !active;
   $("src").readOnly = active;
   document.body.classList.toggle("locked", active);
@@ -691,10 +700,15 @@ const last = () => (live() ? hist.length - 1 : hist.length);       // the place 
 function keep() {
   flushOutput();
   const k = { stop, frames, frameSel, vars, watches: new Map(st.watches.map((w, i) => [w, watchVals[i]])), vals: curVals,
-    out: rawBase + rawLog.length, text: $("state").textContent, kind: $("state").dataset.kind };
-  if (newStop || !hist.length) hist.push(k); else hist[hist.length - 1] = k;
+    out: rawBase + rawLog.length, text: stopSays.text, kind: stopSays.kind };
+  const added = newStop || !hist.length;
+  if (added) hist.push(k); else hist[hist.length - 1] = k;
   newStop = false;
   renderHist();
+  if (added && rec > 0) {          // Visualize: on to the next line, until the end or VIS_MAX steps
+    if (--rec > 0) engine.resume("step").catch(fail);
+    else { refresh(); setState(`Visualize kept ${VIS_MAX} steps and stopped here. Go on by hand, or look back with the bar`, "pause"); }
+  }
 }
 function bring(k, prev, upto) {
   ({ stop, frames, frameSel, vars } = k);
@@ -740,7 +754,7 @@ function drawConsole(upto) {
   $("out").scrollTop = $("out").scrollHeight;
 }
 function renderHist() {
-  const n = last(), pos = looking() ? at : n, off = working || (active && phase === "running");
+  const n = last(), pos = looking() ? at : n, off = working || rec > 0 || (active && phase === "running");
   $("hist").hidden = n < 1;
   $("h-pos").max = String(Math.max(n, 1));
   $("h-pos").value = String(pos);

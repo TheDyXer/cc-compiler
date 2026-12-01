@@ -22,6 +22,7 @@
   <div class="keys" id="keys" role="toolbar" aria-label="Build and debug">
     <button class="key" data-act="build" title="Compile the code and list the errors"><span>Build</span><kbd>Ctrl+F9</kbd></button>
     <button class="key" data-act="run" title="Build, then run without stopping at breakpoints"><span>Run</span><kbd>F9</kbd></button>
+    <button class="key" data-act="visual" title="Run the program one line at a time and keep every step, then go back and forth with the bar"><span>Visualize</span><kbd>&nbsp;</kbd></button>
     <i class="gap"></i>
     <button class="key go" data-act="debug" title="Start the debugger, or continue to the next breakpoint"><span>Debug / Continue</span><kbd>F8</kbd></button>
     <button class="key move" data-act="next" title="Run one line; a function call counts as one line"><span>Next line</span><kbd>F7</kbd></button>
@@ -115,6 +116,7 @@
     <li><b>Press Debug / Continue (F8).</b> The program runs and stops at the breakpoint. The yellow arrow shows the line that runs next.</li>
     <li><b>Step.</b> Next line (F7) runs one line. Step into (Shift+F7) goes inside the function that the line calls. Step out (Ctrl+F7) finishes the current function and says what it returned.</li>
     <li><b>Read the variables.</b> Watches lists the function arguments and the local variables. A value that just changed is red. Add your own in the box below the list, for example <code>t[i]</code> or <code>*p</code>.</li>
+    <li><b>Look back.</b> After a few steps the bar under the buttons goes back to earlier stops: the arrow, the variables and the console show that moment. Visualize runs the whole program one line at a time and keeps every step, so you can go back and forth through all of it.</li>
     <li><b>Fix the code.</b> Press Stop, edit, then run again.</li>
   </ol>
   <h3>Your files</h3>
