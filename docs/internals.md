@@ -1,0 +1,406 @@
+# Internals
+
+The low-level companion to [How it works](how-it-works.md): the layers under a running program, the exact commands
+and protocols, the file formats, and the reasons behind the choices that look odd. Everything here is taken from the
+code; each section names the file to read.
+
+## 1. The stack under your program
+
+From the outside in:
+
+| Layer | What it is |
+| --- | --- |
+| Browser tab | The page: plain ES modules, no framework, no build step beyond copying |
+| Worker thread | Hosts the kernel, so the page's thread stays free |
+| WebAssembly module | The Linux 7.3 kernel, built by [unkernel](https://github.com/pithings/unkernel) for its `arch/wasm` port |
+| kwemu | An aarch64 (arm64) processor, written in Zig and linked into the kernel. It runs user programs |
+| User space | Alpine Linux 3.24 for aarch64: busybox, the musl C library, and the packages `gcc`, `musl-dev`, `gdb`, `make` |
+| The tools | `gcc` with `cc1`, `as` and `ld`; `gdb`, which controls your program through the kernel's `ptrace` |
+| Your program | An aarch64 ELF file at `/tmp/prog` |
+
+Three properties of unkernel make the rest possible:
+
+- **The kernel is real.** It is Linux compiled to WebAssembly, with a real memory manager (page tables, `fork`,
+  copy-on-write, signals). Nothing reimplements system calls in JavaScript. That is why `gdb` works unchanged: it
+  needs `ptrace`, pseudo-terminals, signals and `/proc`, and gets the kernel's own.
+- **User programs are unmodified arm64 binaries.** kwemu decodes blocks of guest code once into compact operations
+  and runs those; hot blocks go through a second tier that compiles them to WebAssembly modules at run time. So
+  Alpine's ordinary arm64 packages run as they are, and `gcc` here produces arm64 code.
+- **A system call is cheap.** When a program makes one, kwemu returns into the kernel, which handles it as native
+  WebAssembly. There is no emulated trap and no emulated kernel mode. The kernel switches between tasks with JSPI
+  (`WebAssembly.Suspending`), which gives it real stacks it can suspend and resume. This is the browser feature the
+  site depends on.
+
+The cost is in pure computation: arm64 code runs on an emulated processor. unkernel measures its interpreter at
+about 250 to 300 million guest instructions per second under Node, and real workloads 1.6 to 2.3 times as fast with
+the second tier. A compile of a small program takes 0.3 to 0.6 s here. The kernel has no hardware breakpoints, so
+GDB uses software ones.
+
+## 2. Booting the guest
+
+[`src/vm.js`](../src/vm.js) is loaded only when the page wants the real compiler, so the editor shows before the
+megabytes arrive. It calls:
+
+```js
+createKernel({ worker: true, kernel: "<kernel.bin>", distro: "<img/cc-HASH.bin>", memoryMiB: 512, memoryFallbackMiB: [384, 256] })
+```
+
+- **`checkSupport()` runs first.** Without JSPI it reports "not supported"; the error is marked `unsupported`, and the
+  page falls back to the interpreter without offering a reload.
+- **512 MiB of guest memory**, with 384 and 256 as fallbacks for browsers (phones) that refuse the larger block.
+- **No network device and no disk besides the image.** The root file system is an overlay: the image below,
+  read-only, and memory above. Whatever the guest writes lives in RAM and is gone on reload.
+- **`vm.exited`** resolves when the kernel ends under the page (a trap in the guest, the tab out of memory). The page
+  then says so and keeps the editor usable.
+
+The server must send `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`
+(cross-origin isolation, so page and worker may share memory), answer HTTP Range requests, and allow WebAssembly in
+its content security policy. The site's policy is in [`tools/serve.mjs`](../tools/serve.mjs), which serves the same
+headers for local testing: `script-src 'self' 'wasm-unsafe-eval' blob:` and `worker-src 'self' blob:`, everything
+else same-origin, no frames, no forms.
+
+## 3. Reaching into the guest
+
+The engine uses three calls of unkernel's API. Programs run as the user `user`.
+
+| Call | What it gives | Used for |
+| --- | --- | --- |
+| `vm.exec(file, args, { cwd, input })` | Runs on pipes; resolves with `stdout`, `stderr`, `exitCode` | `gcc`; writing the source files |
+| `vm.spawn(file, args, { cwd })` | Runs on a pseudo-terminal: an `output` stream, `write()`, `kill()`, `ended`, and its number `pts` | Running the program; the debugged program's terminal |
+| `vm.spawn(file, args, { pty: false })` | Runs on pipes as three byte streams | `gdb` |
+
+**Source files** reach the guest through the guest itself ([`src/engine-gcc.js`](../src/engine-gcc.js), `#sync`):
+
+```
+sh -c 'cat > "$0"' main.c            with the file's text on standard input, in /home/user/project
+sh -c 'mkdir -p "$0" && cd "$0" && rm -f -- "$@"' /home/user/project old.c
+```
+
+A file name is always an argument, never part of the script text, so a name cannot inject a command. The engine
+remembers the text it last wrote per file and writes only what changed. A host-mounted folder would be simpler, but
+a mounted file can show its old text for up to a second, and gcc would compile the previous version.
+
+## 4. Build
+
+`gcc` gets its options as separate arguments, never through a shell:
+
+```
+gcc -g -O0 -fdiagnostics-color=never  <your options>  -o /tmp/prog  <every .c file>  /tmp/.cc-stdout.o  -lm
+```
+
+- **Your options come after the fixed ones**, so `-O2` or `-std=c23` in the Options dialog win.
+- **`/tmp/.cc-stdout.o`** is compiled once per boot from two lines of C: a constructor that calls
+  `setvbuf(stdout, 0, _IONBF, 0)`. musl keeps a line without its newline in a buffer even on a terminal, so the
+  prompt of `printf("Number: "); scanf(...)` would appear only after the answer. A Windows console shows it at
+  once, and so does this.
+- **The warm-up.** Creating the engine compiles that object and links an empty `main`. This reads `gcc`, `cc1`,
+  `as`, `ld` and the C library from the image before the first Build. `gdb` is not touched: its files are fetched
+  when it is first used.
+
+`parseDiagnostics` reads three shapes of message:
+
+| Shape | Example |
+| --- | --- |
+| Compiler, with a position | `main.c:5:12: error: expected ';' before 'return'` |
+| Linker, with a line (it knows it thanks to `-g`) | `ld: /home/user/project/main.c:4:(.text+0x18): undefined reference to 'twice'` |
+| Driver or linker without a position | `gcc: fatal error: cannot execute 'cc1'` |
+
+If gcc failed and no line matched, the last line of its output becomes the error, so a failure is never silent.
+
+## 5. Run
+
+`vm.spawn("/tmp/prog", [], { cwd })` starts the program on a pseudo-terminal. The terminal's line discipline does
+what a console does: it echoes typed characters, turns `\n` into `\r\n`, and turns Ctrl+C into SIGINT.
+
+- **Output.** A loop copies the terminal's stream to the page. Every 8 ms it yields to the event loop. Meanwhile
+  nobody reads, the terminal's buffer fills and the program blocks in `write`, so an endless printer is slowed to
+  what the page can show instead of starving it.
+- **Input.** The Input box writes its line to the terminal. Ctrl+Z and Ctrl+D write byte 4 (end of file); Pause
+  writes byte 3 (Ctrl+C), which ends a program that does not catch SIGINT.
+- **The end.** `ended` resolves with `{ type: "exit", code }` or `{ type: "signal", signal }`. The engine maps signal
+  numbers to names and meanings (11 is SIGSEGV, "Segmentation fault").
+
+On the page side ([`src/app.js`](../src/app.js), `output`), text is collected and drawn at most every 33 ms. If
+more than 400 000 characters wait, only the last 300 000 are kept.
+
+## 6. The console
+
+[`src/term.js`](../src/term.js) turns terminal bytes into lines of text. It is a line-oriented view, not a full
+terminal emulator:
+
+| Input | Effect |
+| --- | --- |
+| `\n` | The current line is finished |
+| `\r`, backspace | The cursor moves; later text overwrites |
+| Tab | Spaces to the next multiple of 8 |
+| `ESC [ 2 J`, `ESC [ 3 J`, `ESC c` | The console is cleared (this is what `clear` and `system("cls")` send) |
+| `ESC [ K`, `ESC [ n G` | Erase in line, move to column n |
+| Other escape sequences, colours, the window title | Dropped |
+
+A sequence cut in two by the end of a chunk is held back until the rest arrives. There is no cursor addressing, so
+full-screen programs (ncurses) do not draw.
+
+## 7. Debug
+
+A debug session is three processes in the guest:
+
+```
+sh -c "trap '' INT; exec sleep 2147483647"   on a pseudo-terminal: it only holds /dev/pts/N open
+gdb -q -nx --interpreter=mi3 /tmp/prog       on pipes: the command channel
+/tmp/prog                                    started by gdb, with /dev/pts/N as its terminal
+```
+
+The program needs a terminal of its own, apart from GDB's command channel, so that its output and GDB's answers
+never mix. The holder process ignores SIGINT, so a Ctrl+C typed for the program cannot take the terminal away.
+
+**Setup**, sent at once:
+
+```
+-gdb-set mi-async on              lets the engine interrupt a running program
+-gdb-set confirm off
+-gdb-set debuginfod enabled off
+-gdb-set startup-with-shell off
+-inferior-tty-set /dev/pts/N
+-environment-cd /home/user/project
+-break-insert -f "week.c:5"       one per breakpoint; -f keeps a line GDB cannot place yet as pending
+-exec-run                         or -exec-run --start, to stop on the first line of main
+```
+
+**Commands and answers.** Every command goes out with a number in front (`12-exec-next`). GDB's result record
+carries the same number (`12^running`), which settles that command's promise. Records without a number are events;
+the only one the engine acts on is `*stopped`. Stops are handled one after the other through a promise queue.
+
+**What a stop does** (`#stopped`):
+
+1. `reason` starting with `exited`: the session ends. The terminal is drained first, so everything the program
+   printed arrives before "exited". GDB gives the exit code in octal.
+2. A SIGINT stop that the engine itself asked for (to place a breakpoint) is swallowed.
+3. Otherwise the engine asks `-stack-list-frames` and `-stack-list-arguments --simple-values`, and cuts the stack at
+   `main`: what starts `main` is not the programmer's business.
+4. If no frame is in the project's own files and it is neither a crash nor a Pause, the program stepped out of its
+   code (past the end of `main`): `-exec-continue`, as GDB's own `next` does.
+5. A Pause that lands before `main` is reached (the loader is still running) sets a temporary breakpoint on `main`
+   and continues, so the person who pressed Pause sees a line.
+6. Otherwise the page gets `paused` with file, line, function, the index of the first frame in the project's code
+   and the reason: `breakpoint`, `step` or `pause`. After a step out it also gets the function's return value. A
+   signal other than SIGINT gives `error` with the same position, and the variables stay readable.
+
+**Breakpoints while running.** GDB cannot place a breakpoint in a running program. The engine sends
+`-exec-interrupt`, applies the change, and continues. The interrupt is repeated every 700 ms until the stop
+arrives: in the first moments of a session GDB is busy starting the program, and an interrupt sent then is lost.
+
+**Variables** (`vars`, `watch`):
+
+- `-stack-list-variables --simple-values` lists arguments and locals of a frame. A plain value is used as it is.
+- Anything with parts (array, struct, pointer) is opened with a variable object: `-var-create`, then
+  `-var-list-children --all-values`, recursively, at most 100 children per node and 3 levels deep, then
+  `-var-delete`.
+- A `char` array is shown as text, by asking `-data-evaluate-expression` for it. A `char *` already shows its text.
+- A watch is the same tree, built for the expression you typed, in the frame you selected. When `-var-create`
+  fails it only says "unable to create variable object", so the expression is evaluated plainly once more to get
+  the real reason, for example `No symbol "x" in current context.`
+
+**Stale answers.** A counter is raised at every start and stop. Each callback carries the value it was created
+with, and one that arrives for an older session changes nothing. That is what makes Stop safe while GDB is still
+starting.
+
+## 8. Reading GDB/MI
+
+[`src/mi.js`](../src/mi.js) parses one line into an object. The first character after the optional number gives the
+kind:
+
+| Prefix | Kind | Example |
+| --- | --- | --- |
+| `^` | Result of a command | `7^done,value="14"` |
+| `*` | Execution state changed | `*stopped,reason="breakpoint-hit",frame={...}` |
+| `=` | Notification | `=thread-group-exited,id="i1",exit-code="0"` |
+| `~` `@` `&` | Console, target and log text | `~"5\t    int best = t[0];\n"` |
+| `+` | Status | rarely seen |
+
+Details that matter:
+
+- **Values** are strings, tuples `{name=value,...}` or lists `[...]`. A list of `name=value` keeps only the values,
+  so `stack=[frame={..},frame={..}]` becomes an array of frames.
+- **Non-ASCII text** arrives as octal escapes, one per byte (`\303\241` for `á`). The reader collects the bytes and
+  decodes them as UTF-8.
+- **Broken input throws** instead of guessing; the engine skips such a line and keeps the session.
+- **`miQuote`** wraps an expression as one MI argument. A line break inside it becomes a space, so a pasted watch
+  cannot smuggle a second command to GDB.
+
+## 9. The engine contract
+
+Both engines have the same shape (top of [`src/engine-gcc.js`](../src/engine-gcc.js)):
+
+```
+build(files, flags)  -> { ok, diags: [{ file, line, col, sev, msg }], log }
+start(mode, bps)        mode: "run", "continue" (debug to the first breakpoint), "step" (debug, stop at main)
+resume(mode)            "continue", "next", "step", "out"
+pause()  stop()  input(text)  eof()  setBreakpoints(bps)
+stack()  -> [{ fn, args, file, line }]
+vars(i)  -> { args, locals }           i: index of the frame
+watch(text, i) -> node                 node: { name, type, value, kids } or { name, error }
+on.output(text)   on.state({ state: "running" or "paused" or "exited" or "error", ... })
+```
+
+None of it touches the page, so the same file runs under Node in the tests.
+
+## 10. The page
+
+[`src/app.js`](../src/app.js), plain DOM code:
+
+- **The editor** is a `<textarea>` with transparent text over a `<pre>` that shows the same text highlighted by one
+  regular expression (comments, strings, preprocessor lines, types, keywords, numbers). The gutter is one `<div>`
+  per line; a click toggles a breakpoint.
+- **Breakpoints follow their code.** When lines are added or removed above a breakpoint, its line number moves by
+  the same amount.
+- **State** is one JSON object in `localStorage` under the key `cc.v1`, written 250 ms after the last change:
+
+```
+{ files: [{ name, text }], cur, bps: [{ file, line }], watches: ["t[i]"], flags, bottom }
+```
+
+- **Changed values in red.** The page keeps the values of the previous stop and of this one, keyed by their path in
+  the tree, and marks the ones that differ.
+- **Late answers.** Each refresh of the panels raises a counter; an answer from the engine that belongs to an older
+  stop is dropped.
+
+## 11. The disk image
+
+[`image/build.mjs`](../image/build.mjs) builds `out/cc.erofs` in three steps.
+
+**1. Stage.** unkernel's stock Alpine image is booted in Node. Inside it, Alpine's own `apk` installs
+`gcc musl-dev gdb make` into a copy of the root; manual pages and Python's test suite are removed; the list of
+installed packages is saved (it feeds the licence page and the version shown in the top bar). The root is written
+as a tar file in a chosen order: all directories, then the "hot" files in the order of
+[`image/hot-boot.txt`](../image/hot-boot.txt), [`hot-gcc.txt`](../image/hot-gcc.txt) and
+[`hot-gdb.txt`](../image/hot-gdb.txt), then the rest by name.
+
+**2. Pack.** `mkfs.erofs` 1.9.4, built with zstd and unkernel's layout patch
+([`image/mkfs/`](../image/mkfs)), packs the tar:
+
+| Option | Effect |
+| --- | --- |
+| `-zzstd,level=15` | zstd is the only compression this kernel reads |
+| `-C131072 -Efragments` | 128 KiB clusters, small tails packed together |
+| `--sort=tar` | File data in the tar's order, which is the order of first use |
+| `--nofrag-first=N` | The first N (hot) files keep their tails next to them |
+| `--MZ --MZ-front=K` | All inodes and directories in one zone, placed before the data |
+
+**3. Measure and write the header.** The new image is booted with a disk that notes every read, and driven through
+a Build and a Debug session. The engine that does this is the site's own. The reads show how far into the image
+each goes without a gap: currently 21.3 MiB for a Build and 34.3 MiB with a Debug. Rounded up, these go into
+unkernel's distro header in the image's first 1024 bytes, which erofs leaves free:
+
+| Offset | Size | Content |
+| --- | --- | --- |
+| 0 | 8 | `KWDISTRO` |
+| 8 | 4 | Version, 1 |
+| 12 | 4 | Header length, 136 |
+| 16 | 8 | Image size in bytes |
+| 24 | 8 | Prefetch: fetch this much in one request at boot (22 MiB) |
+| 32 | 32 | Distro name, `alpine` |
+| 64 | 64 | Image id |
+| 128 | 8 | End of the background fetch (35 MiB) |
+
+Numbers are little-endian. The loader reads the image over HTTP Range requests in units of 256 KiB.
+
+**The hot lists** are recorded, not written by hand. [`image/trace.mjs`](../image/trace.mjs) runs the engine's own
+commands under `strace` inside the guest and keeps every file opened, in order of first use. They hold paths, not
+offsets, so they stay valid when the image is rebuilt. If a later image reads much outside the front, the build
+prints a warning to record them again.
+
+## 12. The service worker
+
+[`src/sw.js`](../src/sw.js) handles only GET requests to the site's own origin, and whatever fails in it falls back
+to the plain network.
+
+| Request | Policy | Why |
+| --- | --- | --- |
+| `/img/cc-HASH.bin` with a `Range` header | Answered from stored 256 KiB chunks when all are there; otherwise from the network, storing a copy | Browsers do not cache partial answers themselves |
+| `/b/HASH/...`, `/vendor/unkernel-VERSION/...` | Cache first, kept for good | The version is in the path, so the content never changes |
+| The page, `version.json`, the icon, other pages | Network first, the stored copy when the network fails | Always the newest page online, a working page offline |
+
+**Chunks.** A stored chunk is a cache entry with the key `PATH?chunk=N`. For a request, the worker checks that every
+chunk from `floor(start / 262144)` to `floor(end / 262144)` is stored, joins them as blobs, slices out the exact
+range and answers `206 Partial Content` with a correct `Content-Range`. When the answer comes from the network, the
+body is split with `tee()`: one branch streams to the page as it arrives, the other is cut at chunk boundaries and
+stored. Only whole chunks are stored. Chunks of an image that is no longer the site's are deleted.
+
+**"Keep everything for offline use"** is a message from the page, `{ type: "keep-all", path, size }`. The worker
+fetches the missing parts in steps of 4 MiB and posts progress back.
+
+## 13. The site build and its addresses
+
+[`build.mjs`](../build.mjs) writes `dist/site`. Addresses carry their version, so caching can be absolute:
+
+| Address | Content | Caching |
+| --- | --- | --- |
+| `/index.html`, `/sw.js`, `/version.json` | The page shell, the worker, what is live | Always checked |
+| `/b/HASH/` | The page's scripts and styles; HASH is over their content | For good |
+| `/img/cc-HASH.bin` | The disk image; HASH is over its bytes | For good |
+| `/vendor/unkernel-VERSION/` | unkernel's loader and `kernel.bin` (the WebAssembly kernel) | For good |
+
+`index.html` is rewritten to point into `/b/HASH/`, so a visitor can never run an old script against a new image.
+The two big files end in `.bin` because Cloudflare keeps that extension at its edge by default. The pages you are
+reading are made by the same build from `docs/*.md` ([`tools/md.mjs`](../tools/md.mjs)).
+
+## 14. The fallback interpreter
+
+[`vendor/cc-lite.js`](../vendor/cc-lite.js) is one file with four parts:
+
+- **Lexer and preprocessor**: tokens, `#include` of the project's own headers, `#define`, `#if`.
+- **Parser and type checker**, in one pass, as C allows: a recursive-descent parser that builds a tree, checks types
+  and produces the build messages.
+- **Runtime.** Memory is one `ArrayBuffer` read through a `DataView`, laid out like a small process: read-only data
+  from `0x404000`, globals from `0x420000` (1 MB), then the stack, growing down from `0x61FF30`. Pointers are
+  addresses into it, so `&x`, `*p`, pointer arithmetic and arrays behave as in C. The stack starts filled with
+  garbage (the same garbage every run), so an unset variable looks unset.
+- **C library**: `printf` and `scanf` families, strings, `math.h`, written against the outputs of the real GCC.
+
+**Execution.** The tree is walked by generator functions. Each C call runs as its own generator on an explicit
+stack, not nested inside its caller, so recursion goes as deep as the emulated stack allows. A generator yields
+when the debugger must stop, when input is wanted, or when a time slice of 25 ms is over; the adapter
+([`src/engine-lite.js`](../src/engine-lite.js)) then calls `pump()` again from a timer, which keeps the page alive.
+
+**Stepping** follows GDB's rules for which line a step stops on (a `for` line, a call spread over several lines, a
+closing brace). They were measured on the real GDB and are held by recorded traces.
+
+## 15. What a hostile program can do
+
+The code you run is your own, but the limits are worth stating:
+
+- **It runs inside the guest**, and the guest has no network device and no way into the page. Even root in that
+  Linux can only change a file system that lives in memory and is gone on reload. It cannot reach the internet or
+  the page's storage.
+- **It can use the tab's CPU and up to 512 MiB of memory.** Stop ends it. If the guest itself dies, the page says so
+  and asks for a reload.
+- **Text that crosses a boundary is never spliced into a command.** File names are process arguments, gcc options
+  are an argument list, watch expressions go through `miQuote`.
+- **The page loads nothing from other sites.** The content security policy allows scripts, styles and connections
+  only from the site's own origin.
+
+## 16. The tests
+
+| Test | Compares with |
+| --- | --- |
+| [`tests/engine-gcc.test.mjs`](../tests/engine-gcc.test.mjs) | The engine in Node on the real image: output against a real GCC 13 on Windows ([`tests/ref`](../tests/ref), [`tests/proj`](../tests/proj)), stepping against GDB's command line in the same guest |
+| [`tests/mi.test.mjs`](../tests/mi.test.mjs), [`tests/term.test.mjs`](../tests/term.test.mjs), [`tests/md.test.mjs`](../tests/md.test.mjs) | Fixed inputs for the MI reader, the console and the Markdown step |
+| [`tests/browser.mjs`](../tests/browser.mjs) | The built site in headless Chrome: both engines, endless loops, an output flood, a crash, a failed download, and a visit with the server shut down |
+
+The four results that rightly differ between this arm64 Linux and an x86 Windows are written down as `PLATFORM` in
+the engine test, with the reason for each.
+
+## 17. Known limits
+
+- **One program at a time, on one processor.** This site boots the guest on a single CPU, which is unkernel's
+  default. unkernel itself can boot on several (`cpus`, with its SMP kernel, each CPU in a thread of its own); the
+  site does not use that yet.
+- **No full-screen terminal programs**: the console has no cursor addressing.
+- **A Build cannot be cancelled** once gcc runs.
+- **Each debug session starts a new gdb**, about 1.5 s.
+- **C only.** The image has no C++ compiler.
+- **The interpreter** refuses `union`, `long long`, `malloc`, files, `goto`, function pointers and arrays whose
+  size is a variable.
+- **A trap in the WebAssembly kernel ends the session.** The page keeps your code; a reload starts a new Linux.
+
+Back to [How it works](how-it-works.md).

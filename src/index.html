@@ -33,6 +33,7 @@
   <p class="state" id="state" role="status" aria-live="polite" data-kind="idle">Ready</p>
   <button class="chip" id="engine" data-kind="boot" title="What compiles and runs your code. Click for details.">Starting…</button>
   <button class="text" id="help-btn">Help</button>
+  <a class="text" id="src-link" href="https://github.com/TheDyXer/cc-compiler" rel="noopener" title="The source code of this site, on GitHub">Source</a>
 </header>
 <div class="notice" id="notice" role="alert" hidden>
   <p id="notice-text"></p>
@@ -119,6 +120,7 @@
   <p>What a visit downloads is kept in this browser, so the next visit starts at once, also offline for what you used before. To have all of it (80 MB, every header and tool), press: <button class="text" id="offline-btn">Keep everything for offline use</button> <span id="offline-say" role="status"></span></p>
   <h3>Lite interpreter</h3>
   <p>A browser without the needed WebAssembly feature (JSPI) gets a small C interpreter instead. It is made for school programs and steps like GDB, but it does not know <span id="limits"></span>.</p>
+  <p class="fine"><a href="how-it-works.html">How this site works</a>, step by step. Its <a href="https://github.com/TheDyXer/cc-compiler" rel="noopener">source code is on GitHub</a>.</p>
   <p class="fine"><a href="licenses.html">Licenses and source code</a> of the software this page runs.</p>
   <form method="dialog"><button class="key">Close</button></form>
 </dialog>

@@ -6,7 +6,7 @@
   "scripts": {
     "image": "node image/build.mjs",
     "build": "node build.mjs",
-    "test": "node --test tests/mi.test.mjs tests/term.test.mjs tests/engine-gcc.test.mjs"
+    "test": "node --test tests/mi.test.mjs tests/term.test.mjs tests/md.test.mjs tests/engine-gcc.test.mjs"
   },
   "dependencies": {
     "unkernel": "0.3.0-261130-3ef745b"

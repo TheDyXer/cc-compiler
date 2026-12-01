@@ -6,6 +6,7 @@
 import { cpSync, mkdirSync, rmSync, existsSync, readFileSync, writeFileSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { md } from "./tools/md.mjs";
 
 const root = fileURLToPath(new URL("./", import.meta.url));
 const site = root + "dist/site/";
@@ -52,5 +53,23 @@ writeFileSync(site + imgFile, image);
 const packages = readFileSync(root + "out/packages.txt", "utf8").trim().split("\n").map((l) => /^(\S+) \S+ \{(\S+)\} \((.*)\)/.exec(l)).filter(Boolean);
 const rows = packages.map(([, pkg, origin, lic]) => `<tr><td><a href="https://pkgs.alpinelinux.org/packages?name=${encodeURIComponent(origin)}&branch=v3.24&arch=aarch64" rel="noopener">${esc(pkg)}</a></td><td>${esc(lic)}</td></tr>`).join("\n");
 writeFileSync(site + "licenses.html", readFileSync(root + "src/licenses.html", "utf8").replace("<!--PACKAGES-->", rows).replaceAll("@UNKERNEL@", version).replaceAll("@UKDIR@", ukDir).replaceAll("@COMMIT@", version.split("-").pop()));
+// "How it works": docs/*.md is the one text. The repository shows it as Markdown, the site as these two pages.
+const REPO = "https://github.com/TheDyXer/cc-compiler";
+const DOCS = {
+  "how-it-works": "What happens in the browser tab when you press Build, Run or Debug on cc.colombus.fun: a small Linux, the real GCC and GDB, and the page around them.",
+  internals: "The low-level side of cc.colombus.fun: the Linux kernel as WebAssembly, the commands sent to gcc and gdb, the disk image format and the service worker.",
+};
+const docPage = readFileSync(root + "src/doc.html", "utf8");
+for (const [name, desc] of Object.entries(DOCS)) {
+  const body = md(readFileSync(root + `docs/${name}.md`, "utf8"), (url) => {
+    if (/^[\w-]+\.md(#.*)?$/.test(url)) return url.replace(".md", ".html");      // the other document
+    if (!url.startsWith("../")) return url;
+    if (!existsSync(root + url.slice(3))) throw new Error(`docs/${name}.md links to ${url}, which is not in the repository`);
+    return `${REPO}/blob/main/${url.slice(3)}`;                                    // a file of the repository
+  });
+  for (const [, id] of body.matchAll(/href="#([^"]+)"/g)) if (!body.includes(`id="${id}"`)) throw new Error(`docs/${name}.md links to #${id}, which no heading has`);
+  const title = /<h1[^>]*>(.*?)<\/h1>/.exec(body)[1];
+  writeFileSync(site + name + ".html", docPage.replace("@TITLE@", title).replace("@DESC@", desc).replace(`href="${name}.html"`, `href="${name}.html" aria-current="page"`).replace("@BODY@", () => body));
+}
 writeFileSync(site + "version.json", JSON.stringify({ built: new Date().toISOString(), page: id, unkernel: version, image: imgFile, bytes: image.length }) + "\n");
 console.log(`dist/site built: page ${b}, unkernel ${version}, ${imgFile} ${(image.length / 1048576).toFixed(1)} MiB, ${packages.length} packages listed`);

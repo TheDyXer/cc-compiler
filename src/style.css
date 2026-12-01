@@ -42,6 +42,7 @@ h1 { margin: 0 6px 0 -6px; font: 600 14px/1 var(--mono); letter-spacing: -.01em;
 .text { padding: 4px 8px; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--muted); font: 12px/1.2 var(--ui); cursor: pointer; white-space: nowrap; }
 .text:hover:not(:disabled) { color: var(--ink); border-color: var(--rule); background: var(--sheet); }
 .text:disabled { opacity: .45; cursor: default; }
+a.text { text-decoration: none; }
 
 /* ---------- layout ---------- */
 #app { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) clamp(260px, 27vw, 380px); grid-template-rows: minmax(90px, 1fr) 7px var(--bottom, 210px); }
@@ -220,7 +221,7 @@ body[data-engine="lite"] #opts-btn, body[data-engine="lite"] .key[data-act="paus
 @media (max-width: 820px) {
   .bar { gap: 8px 10px; }
   .chip { order: 2; margin-left: auto; }
-  #help-btn { order: 3; }
+  #help-btn, #src-link { order: 3; }
   .keys { order: 5; flex-basis: 100%; }
   .gap { display: none; }
 }

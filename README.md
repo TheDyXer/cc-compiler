@@ -6,6 +6,10 @@ is static files only; nothing runs on a server and the code never leaves the vis
 
 Live: https://cc.colombus.fun (since 2026-12-01).
 
+**How it works**, in two parts: [the tour](docs/how-it-works.md) follows a program from the editor to its output,
+and [Internals](docs/internals.md) has the commands, protocols and file formats. The site shows the same two texts
+as pages (`build.mjs` renders `docs/*.md`).
+
 ## How it fits together
 
 ```
