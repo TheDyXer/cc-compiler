@@ -1,0 +1,4 @@
+#!/bin/sh
+# Windows habit: system("pause")
+printf "Press Enter to continue . . . "
+read _

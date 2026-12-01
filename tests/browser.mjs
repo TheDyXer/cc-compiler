@@ -1,0 +1,338 @@
+// Drives the built site (dist/site) in headless Chrome, like a person would: node tests/browser.mjs [gcc|lite|all]
+// Not part of `npm test` (it needs Chrome and takes a while). Screenshots land in out/shots.
+import { mkdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import assert from "node:assert/strict";
+import { serve } from "../tools/serve.mjs";
+import { openPage } from "../tools/chrome.mjs";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const shots = root + "out/shots/";
+mkdirSync(shots, { recursive: true });
+const which = process.argv[2] || "all";
+const base = process.env.CC_URL || "http://127.0.0.1:8792/";
+// what the disk image costs a visitor: how many requests, how many bytes (local server only)
+const img = { n: 0, bytes: 0 };
+const server = process.env.CC_URL ? null : await serve(8792, { "/": root + "dist/site" }, (path, bytes) => { if (path.startsWith("/img/")) { img.n++; img.bytes += bytes; } });
+const imgCost = () => `image: ${img.n} requests, ${(img.bytes / 1048576).toFixed(1)} MB`;
+
+// small helpers that live in the page
+const HELPERS = `window.T = {
+  q: (s) => document.querySelector(s),
+  state: () => document.getElementById("state").textContent,
+  out: () => document.getElementById("out").textContent,
+  chip: () => document.getElementById("engine").dataset.kind + "|" + document.getElementById("engine").textContent,
+  key: (k, o = {}) => document.dispatchEvent(new KeyboardEvent("keydown", Object.assign({ key: k, bubbles: true, cancelable: true }, o))),
+  click: (s) => { const e = document.querySelector(s); if (!e) throw new Error("no element " + s); e.click(); },
+  example: (id) => { const s = document.getElementById("examples"); s.value = id; s.dispatchEvent(new Event("change")); },
+  type: (text) => { const i = document.getElementById("in"); i.value = text; document.getElementById("in-form").requestSubmit(); },
+  rows: (n) => [...document.querySelectorAll(".grp:nth-of-type(" + n + ") .row")].map((r) => r.querySelector(".n").textContent + "=" + r.querySelector(".v").textContent),
+  stack: () => [...document.querySelectorAll("#stack .fr b")].map((b) => b.textContent),
+  tab: (name) => { const t = [...document.querySelectorAll(".tab .nm")].find((x) => x.textContent === name); if (!t) throw new Error("no tab " + name); t.click(); },
+  bp: (line) => document.querySelector('#lines .ln[data-l="' + line + '"]').click(),
+  setCode: (text) => { const s = document.getElementById("src"); s.value = text; s.dispatchEvent(new Event("input")); },
+  msgs: () => [...document.querySelectorAll("#build .msg")].map((m) => m.querySelector(".where").textContent + " " + m.querySelector(".sev").textContent + " " + m.querySelector(".what").textContent),
+}; true`;
+
+async function scenario(name, query, engineKind) {
+  const t0 = Date.now();
+  const page = await openPage(base + query);
+  const log = (m) => console.log(`[${name} ${((Date.now() - t0) / 1000).toFixed(1)}s] ${m}`);
+  const state = (re, ms = 30000) => page.wait(`${re}.test(T.state()) && T.state()`, ms);
+  try {
+    await page.wait("document.readyState === 'complete'");
+    await page.run(HELPERS);
+    const chip = await page.wait(`T.chip().startsWith("${engineKind}|") && T.chip()`, 90000);
+    log("engine ready: " + chip + (server ? " | " + imgCost() : ""));
+    await page.shot(`${shots}${name}-1-ready.png`);
+
+    // 1. Run the first example
+    await page.run(`T.key("F9")`);
+    log(await state("/^Finished/"));
+    let out = await page.run("T.out()");
+    assert.match(out, /Hello, world!\n1 squared is 1\n[\s\S]*5 squared is 25\n\nProcess returned 0 \(0x0\)\n$/);
+
+    // 2. The debugger on the "find the bug" example
+    await page.run(`T.example("bug")`);
+    await page.wait(`document.getElementById("ask").open`);
+    await page.run(`T.click("#ask-yes")`);
+    await page.wait(`document.querySelectorAll(".tab .nm").length === 3`);
+    await page.run(`T.tab("week.c"); T.bp(24)`);
+    await page.run(`T.key("F8")`);
+    log(await state("/^Paused in coldest\\(\\), week\\.c line 24 \\(breakpoint\\)/"));
+    await page.wait(`T.rows(1).length >= 2 && T.rows(2).length >= 2`, 10000);
+    const args = await page.run("T.rows(1)"), locals = await page.run("T.rows(2)");
+    log("args " + args.join(" ") + " | locals " + locals.join(" ") + " | stack " + (await page.run("T.stack()")).join(" < "));
+    assert.ok(args.includes("n=7") && /^t=/.test(args[0]), args.join(","));
+    assert.ok(locals.includes("best=14") && locals.includes("i=1"), locals.join(","));
+    assert.deepEqual(await page.run("T.stack()"), ["coldest", "main"]);
+    await page.shot(`${shots}${name}-2-paused.png`);
+    // a watch, then Next line, then Step out with the returned value
+    await page.run(`document.getElementById("watch-in").value = "t[i] - best"; document.getElementById("watch-form").requestSubmit()`);
+    await page.wait(`T.rows(3).some((r) => r === "t[i] - best=3")`, 10000);
+    await page.run(`T.key("F7")`);
+    log(await state("/^Paused in coldest\\(\\), week\\.c line 22/"));
+    await page.run(`T.click("#clear-bp")`);          // or Step out would stop at the breakpoint in the loop again
+    await page.run(`T.key("F7", { ctrlKey: true })`);
+    const ret = await state("/^Paused in main\\(\\), main\\.c line 14/");
+    log(ret + (server ? " | " + imgCost() : ""));
+    if (engineKind === "gcc") assert.match(ret, /coldest\(\) returned 14/);
+    await page.run(`T.key("F8", { shiftKey: true })`);
+    await state("/^Stopped/");
+
+    // 3. Keyboard input
+    await page.run(`T.example("input")`);
+    await page.wait(`document.getElementById("ask").open`);
+    await page.run(`T.click("#ask-yes")`);
+    await page.wait(`document.querySelectorAll(".tab .nm").length === 1`);
+    await page.run(`T.key("F9")`);
+    await page.wait(`/Your name: $/.test(T.out())`, 20000);
+    await page.run(`T.type("Ada")`);
+    await page.wait(`/How many numbers, Ada\\? $/.test(T.out())`, 10000);
+    await page.run(`T.type("2")`);
+    await page.wait(`/Number 1: $/.test(T.out())`, 10000);
+    await page.run(`T.type("3")`);
+    await page.wait(`/Number 2: $/.test(T.out())`, 10000);
+    await page.run(`T.type("4.5")`);
+    log(await state("/^Finished/"));
+    out = await page.run("T.out()");
+    assert.match(out, /Your name: Ada\nHow many numbers, Ada\? 2\nNumber 1: 3\nNumber 2: 4\.5\nAverage: 3\.75\n/);
+    await page.shot(`${shots}${name}-3-input.png`);
+
+    // 4. A build error is listed and its line is marked
+    await page.run(`T.setCode('#include <stdio.h>\\nint main(void)\\n{\\n    printf("x")\\n    return 0;\\n}\\n')`);
+    await page.run(`T.key("F9", { ctrlKey: true })`);
+    log(await state("/^Build failed: 1 error/"));
+    const msgs = await page.run("T.msgs()");
+    log("messages: " + msgs.join(" || "));
+    assert.ok(msgs.some((m) => /^main\.c:[45] error /.test(m)), msgs.join("|"));
+    assert.ok(await page.run(`!!document.querySelector("#lines .ln.error")`));
+    await page.shot(`${shots}${name}-4-error.png`);
+
+    // 5. Phone width
+    await page.size(390, 844, true);
+    await page.run(`T.example("hello")`);
+    await page.wait(`document.getElementById("ask").open`);
+    await page.run(`T.click("#ask-yes")`);
+    await state("/^Ready$/");          // the question is closed and the example is in
+    await page.run(`T.key("F9")`);
+    log(await state("/^Finished/"));
+    await page.shot(`${shots}${name}-5-phone.png`);
+    // on the live site Cloudflare adds two scripts of its own to the page (analytics beacon, bot check); the site's
+    // content policy blocks both on purpose, and Chrome reports each block as an error
+    const bad = page.logs.filter((l) => /^(EXCEPTION|error)/.test(l) && !/favicon|cloudflareinsights|Executing inline script violates/.test(l));
+    assert.deepEqual(bad, [], "nothing went wrong in the page's console");
+    log("OK");
+    return true;
+  } catch (e) {
+    console.log(`[${name}] FAILED: ${e.message}`);
+    console.log("state:", await page.run("typeof T === 'object' ? T.state() + ' || chip ' + T.chip() : document.title").catch(() => "?"));
+    console.log("console:", JSON.stringify(await page.run("typeof T === 'object' ? T.out().slice(-400) : ''").catch(() => "?")));
+    console.log(page.logs.slice(-12).join("\n"));
+    await page.shot(`${shots}${name}-FAILED.png`).catch(() => {});
+    return false;
+  } finally { await page.close(); }
+}
+
+// What a public page meets: programs that never end, programs that print without end, a crash, and the
+// compiler's files not arriving at all.
+async function rough() {
+  const name = "rough", t0 = Date.now();
+  const log = (m) => console.log(`[${name} ${((Date.now() - t0) / 1000).toFixed(1)}s] ${m}`);
+  let page = await openPage(base);
+  const state = (re, ms = 30000) => page.wait(`${re}.test(T.state()) && T.state()`, ms);
+  const code = (text) => page.run(`T.setCode(${JSON.stringify(text)})`);
+  // the page must answer while the program runs: a round trip through its event loop, in ms
+  const lag = () => page.run(`new Promise((ok) => { const a = performance.now(); setTimeout(() => ok(Math.round(performance.now() - a)), 0); })`);
+  try {
+    await page.wait("document.readyState === 'complete'");
+    await page.run(HELPERS);
+    await page.wait(`T.chip().startsWith("gcc|")`, 120000);
+
+    // 1. prints without end: the console keeps up, Stop works at once
+    await code('#include <stdio.h>\nint main(void)\n{\n    long n = 0;\n    while (1)\n    {\n        printf("line %ld\\n", n++);\n    }\n    return 0;\n}\n');
+    await page.run(`T.key("F9")`);
+    await state("/^Running/");                               // the engine's own word that the program is up
+    await new Promise((r) => setTimeout(r, 2500));
+    const flood = await page.run("T.out().length"), late = await lag();
+    log(`output flood: ${flood} characters on screen after 2.5 s, page answers in ${late} ms`);
+    assert.ok(flood > 1000 && flood <= 310000, "the console shows the output and keeps its size bounded");
+    assert.ok(late < 400, `the page stays usable under a flood (${late} ms)`);
+    await page.run(`T.key("F8", { shiftKey: true })`);
+    log(await state("/^Stopped/", 5000));
+
+    // 2. never ends, prints nothing: Stop works; under the debugger Pause shows the line
+    await code("int main(void)\n{\n    volatile long n = 0;\n    while (1)\n    {\n        n++;\n    }\n    return 0;\n}\n");
+    await page.run(`T.key("F9")`);
+    await state("/^Running/");
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.ok((await lag()) < 400, "the page stays usable while the program spins");
+    await page.run(`T.key("F8", { shiftKey: true })`);
+    log("spinning program: " + (await state("/^Stopped/", 5000)));
+    await page.run(`T.key("F8")`);
+    await state("/^(Starting the debugger|Running)/");
+    await page.run(`T.click('.key[data-act="pause"]')`);          // at once, while gdb is still starting the program: the Pause must hold
+    // so early the program is still being loaded: gdb then goes on to main's first line (line 3) and stops there
+    const early = await state("/^Paused in main\\(\\), main\\.c line 3/", 60000);
+    log("Pause at the start: " + early);
+    await page.run(`T.key("F8")`);
+    await state("/^Running/");
+    await new Promise((r) => setTimeout(r, 1200));
+    await page.run(`T.click('.key[data-act="pause"]')`);          // and in the middle of the loop
+    const paused = await state("/^Paused in main\\(\\), main\\.c line [4-7] \\(paused\\)/", 15000);
+    await page.wait(`T.rows(2).some((r) => /^n=[1-9]/.test(r))`, 5000);
+    log(paused + " | " + (await page.run("T.rows(2)")).join(" "));
+    // a breakpoint set while it runs is hit after Continue
+    await page.run(`T.bp(6); T.key("F8")`);
+    log(await state("/^Paused in main\\(\\), main\\.c line 6 \\(breakpoint\\)/", 10000));
+    await page.run(`T.key("F8", { shiftKey: true })`);
+    await state("/^Stopped/", 5000);
+    await page.run(`T.click("#clear-bp")`);
+
+    // 3. a crash: Run names the signal, Debug stops on the line
+    await code("#include <string.h>\nint main(void)\n{\n    char *p = 0;\n    strcpy(p, \"boom\");\n    return 0;\n}\n");
+    await page.run(`T.key("F9")`);
+    log(await state("/^Crashed: Segmentation fault/", 15000));
+    await page.run(`T.key("F8")`);
+    const crash = await state("/^Crashed in /", 15000);
+    log(crash);
+    assert.match(crash, /main\.c line 5: Segmentation fault$/);     // inside strcpy, shown at the caller's line
+    assert.ok(await page.run(`document.getElementById("pc").dataset.kind`), "the line is marked");
+    await page.run(`T.key("F8", { shiftKey: true })`);
+
+    // 4. the Options box: -Werror turns the unused variable into an error
+    await code("int main(void)\n{\n    int unused;\n    return 0;\n}\n");
+    await page.run(`T.click("#opts-btn"); document.getElementById("flags").value = "-Wall -Werror"; document.querySelector('#opts button[value="save"]').click()`);
+    await page.wait(`!document.getElementById("opts").open`);
+    await page.run(`T.key("F9", { ctrlKey: true })`);
+    log(await state("/^Build failed/", 15000));
+    await page.run(`T.click("#opts-btn"); T.click("#flags-default"); document.querySelector('#opts button[value="save"]').click()`);
+    await page.wait(`!document.getElementById("opts").open`);
+    await page.run(`T.key("F9", { ctrlKey: true })`);
+    log(await state("/^Build finished with 1 warning/", 15000));
+
+    // 5. what the user typed is still there after a reload, and the second start is quick
+    const again = Date.now();
+    await page.run("location.reload()");
+    await page.wait("document.readyState === 'complete' && typeof T === 'undefined'");
+    await page.run(HELPERS);
+    await page.wait(`T.chip().startsWith("gcc|")`, 60000);
+    log(`reload: compiler ready again after ${((Date.now() - again) / 1000).toFixed(1)} s`);
+    assert.match(await page.run(`document.getElementById("src").value`), /int unused;/);
+    await page.close();
+
+    // 6. the kernel never arrives: the page says so and goes on with the small interpreter
+    page = await openPage("about:blank");
+    await page.send("Network.enable");
+    await page.send("Network.setBlockedURLs", { urls: ["*kernel.bin*"] });
+    await page.send("Page.navigate", { url: base });
+    await page.wait("document.readyState === 'complete' && !!document.getElementById('engine')");
+    await page.run(HELPERS);
+    await page.wait(`T.chip().startsWith("lite|")`, 60000);
+    const said = await page.run(`document.getElementById("notice").hidden ? "" : document.getElementById("notice-text").textContent`);
+    log("fallback: " + said.slice(0, 110) + "…");
+    assert.match(said, /^The full compiler could not start: .* small built-in C interpreter/);
+    await page.run(`T.example("hello")`);
+    await page.wait(`document.getElementById("ask").open`);
+    await page.run(`T.click("#ask-yes")`);
+    await state("/^Ready$/");
+    await page.run(`T.key("F9")`);
+    log(await state("/^Finished/"));
+    assert.match(await page.run("T.out()"), /5 squared is 25/);
+    log("OK");
+    return true;
+  } catch (e) {
+    console.log(`[${name}] FAILED: ${e.message}`);
+    console.log("state:", await page.run("typeof T === 'object' ? T.state() + ' || chip ' + T.chip() : document.title").catch(() => "?"));
+    console.log("console:", JSON.stringify(await page.run("typeof T === 'object' ? T.out().slice(-300) : ''").catch(() => "?")));
+    console.log(page.logs.slice(-10).join("\n"));
+    await page.shot(`${shots}${name}-FAILED.png`).catch(() => {});
+    return false;
+  } finally { await page.close().catch(() => {}); }
+}
+
+// The service worker: a second visit downloads nothing of the image again, and with the server gone the page
+// still opens, builds, runs and debugs. Local server only (it is shut down half way), so it runs last.
+async function offline() {
+  const name = "offline", t0 = Date.now();
+  const log = (m) => console.log(`[${name} ${((Date.now() - t0) / 1000).toFixed(1)}s] ${m}`);
+  const page = await openPage(base);
+  const state = (re, ms = 30000) => page.wait(`${re}.test(T.state()) && T.state()`, ms);
+  const visit = async () => {
+    await page.send("Page.navigate", { url: base });
+    await page.wait("document.readyState === 'complete' && typeof T === 'undefined' && !!document.getElementById('engine')");
+    await page.run(HELPERS);
+    await page.wait(`T.chip().startsWith("gcc|")`, 60000);
+  };
+  // Run, then Debug to a breakpoint in square() and Stop: everything a normal session reads from the image
+  const use = async () => {
+    await page.run(`T.example("hello")`);
+    await page.wait(`document.getElementById("ask").open`);
+    await page.run(`T.click("#ask-yes")`);
+    await state("/^Ready$/");
+    await page.run(`T.key("F9")`);
+    await state("/^Finished/");
+    assert.match(await page.run("T.out()"), /5 squared is 25/);
+    await page.run(`T.bp(5); T.key("F8")`);
+    await state("/^Paused in square\\(\\), main\\.c line 5 \\(breakpoint\\)/", 60000);
+    await page.wait(`T.rows(1).includes("n=1")`, 10000);
+    await page.run(`T.key("F8", { shiftKey: true })`);
+    await state("/^Stopped/");
+    await page.run(`T.click("#clear-bp")`);
+  };
+  try {
+    await page.wait("document.readyState === 'complete'");
+    await page.run(HELPERS);
+    await page.wait(`T.chip().startsWith("gcc|")`, 120000);
+    assert.ok(await page.run("!!navigator.serviceWorker.controller"), "the service worker took over before the compiler started");
+    await use();
+    const first = { ...img };
+    log(`first visit: ${imgCost()}`);
+
+    const again = Date.now();
+    await visit();
+    const ready = Date.now() - again;
+    await use();
+    log(`second visit: compiler ready after ${(ready / 1000).toFixed(1)} s; ${img.n - first.n} more image requests (${((img.bytes - first.bytes) / 1048576).toFixed(1)} MB)`);
+    assert.equal(img.n - first.n, 0, "a second visit takes the image from what the first one kept");
+
+    // keep everything, then pull the plug
+    await page.run(`T.click("#help-btn"); T.click("#offline-btn")`);
+    const done = await page.wait(`/^(Done|That did not work|This browser)/.test(document.getElementById("offline-say").textContent) && document.getElementById("offline-say").textContent`, 180000);
+    log(`keep everything: ${done} (${imgCost()})`);
+    assert.match(done, /^Done/);
+    server.closeAllConnections();
+    await new Promise((r) => server.close(r));
+    const refused = await fetch(base).then(() => false, () => true);
+    assert.ok(refused, "the server is really gone");
+
+    await visit();
+    log("the page opened and the compiler started with the server gone");
+    await use();
+    // headers and a library nothing has touched before: they come from the kept image
+    await page.run(`T.setCode(${JSON.stringify('#include <math.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <time.h>\nint main(void)\n{\n    char *s = malloc(16);\n    strcpy(s, "offline");\n    printf("%s %.3f %d\\n", s, sqrt(2.0), (int)(time(NULL) > 0));\n    free(s);\n    return 0;\n}\n')})`);
+    await page.run(`T.key("F9")`);
+    log("offline: " + (await state("/^(Finished|Build failed|Crashed)/", 30000)));
+    assert.match(await page.run("T.out()"), /offline 1\.414 1\n/);
+    const bad = page.logs.filter((l) => /^(EXCEPTION|error)/.test(l) && !/favicon|ERR_CONNECTION_REFUSED|Failed to load resource/.test(l));
+    assert.deepEqual(bad, []);
+    log("OK");
+    return true;
+  } catch (e) {
+    console.log(`[${name}] FAILED: ${e.message}`);
+    console.log("state:", await page.run("typeof T === 'object' ? T.state() + ' || chip ' + T.chip() : document.title + ' ' + location.href").catch(() => "?"));
+    console.log("console:", JSON.stringify(await page.run("typeof T === 'object' ? T.out().slice(-300) : ''").catch(() => "?")));
+    console.log(page.logs.slice(-12).join("\n"));
+    await page.shot(`${shots}${name}-FAILED.png`).catch(() => {});
+    return false;
+  } finally { await page.close().catch(() => {}); }
+}
+
+let ok = true;
+if (which === "gcc" || which === "all") ok = (await scenario("gcc", "", "gcc")) && ok;
+if (which === "lite" || which === "all") ok = (await scenario("lite", "?engine=lite", "lite")) && ok;
+if (which === "rough" || which === "all") ok = (await rough()) && ok;
+if (server && (which === "offline" || which === "all")) ok = (await offline()) && ok;
+server?.close();
+console.log(ok ? "BROWSER TESTS OK" : "BROWSER TESTS FAILED");
+process.exit(ok ? 0 : 1);

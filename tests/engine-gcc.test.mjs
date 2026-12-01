@@ -1,0 +1,306 @@
+// The gcc engine against the real image (out/cc.erofs), in Node. Needs `node image/build.mjs` first.
+// Reference points: tests/ref and tests/proj hold what real GCC 13 on Windows prints for the same programs,
+// and the stepping test compares the engine with gdb's own command line in the same guest.
+// The project with several files is the site's own "Find the bug" example (main.c, week.c, week.h).
+import test, { before, after } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync, existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { createKernel } from "unkernel";
+import { GccEngine, PROJECT, parseDiagnostics } from "../src/engine-gcc.js";
+import { EXAMPLES } from "../src/examples.js";
+
+const here = fileURLToPath(new URL("./", import.meta.url));
+const image = here + "../out/cc.erofs";
+const read = (p) => readFileSync(here + p, "utf8").replace(/\r\n/g, "\n");
+const week = EXAMPLES.find((e) => e.id === "bug").files;
+
+let vm, eng, out, states, waiters;
+const next = (want, ms = 20000) => {                 // the next state the engine reports that is one of `want`
+  const hit = states.find((s) => want.includes(s.state));
+  if (hit) { states = states.slice(states.indexOf(hit) + 1); return Promise.resolve(hit); }
+  return new Promise((ok, bad) => {
+    const timer = setTimeout(() => bad(new Error(`no ${want} state within ${ms} ms; console so far: ${JSON.stringify(out.slice(-300))}`)), ms);
+    waiters.push((s) => { if (!want.includes(s.state)) return false; clearTimeout(timer); states = []; ok(s); return true; });
+  });
+};
+const reset = () => { out = ""; states = []; waiters = []; };
+const text = () => out.replace(/\r\n/g, "\n");
+
+before(async () => {
+  if (!existsSync(image)) throw new Error("out/cc.erofs is missing: run `node image/build.mjs`");
+  vm = await createKernel({ distro: image, memoryMiB: 512 });
+  reset();
+  eng = new GccEngine(vm, {
+    output: (t) => { out += t; },
+    state: (s) => { const w = waiters.findIndex((f) => f(s)); if (w >= 0) waiters.splice(w, 1); else states.push(s); },
+  });
+});
+after(async () => {
+  await eng?.stop();
+  vm?.write("poweroff\n");
+  await Promise.race([vm?.exited, new Promise((r) => setTimeout(r, 5000))]);
+  setTimeout(() => process.exit(process.exitCode || 0), 200).unref();
+});
+
+test("build and run: a project of three files prints what real GCC's build prints", async () => {
+  reset();
+  const b = await eng.build(week);
+  assert.equal(b.ok, true, b.log);
+  assert.deepEqual(b.diags, []);
+  await eng.start("run");
+  const end = await next(["exited", "error"]);
+  assert.deepEqual(end, { state: "exited", code: +read("proj/bug.code") });
+  assert.equal(text(), read("proj/bug.out"));
+});
+
+test("build errors and warnings come with file, line and kind", async () => {
+  const b = await eng.build([{ name: "main.c", text: '#include <stdio.h>\n#include "x.h"\nint main(void)\n{\n    int unused;\n    printf("%d\\n", twice(2))\n    return 0;\n}\n' }, { name: "x.h", text: "int twice(int v);\n" }]);
+  assert.equal(b.ok, false);
+  const errors = b.diags.filter((d) => d.sev === "error"), warnings = b.diags.filter((d) => d.sev === "warning");
+  assert.deepEqual(errors.map((d) => [d.file, d.line]), [["main.c", 6]]);
+  assert.match(errors[0].msg, /expected ';' before 'return'/);
+  assert.ok(warnings.some((d) => d.file === "main.c" && d.line === 5 && /unused variable/.test(d.msg)), JSON.stringify(b.diags));
+  assert.match(b.log, /^\$ gcc -g /);
+});
+
+test("a linker error names the file and line that use the missing function", async () => {
+  const b = await eng.build([{ name: "main.c", text: "int twice(int v);\nint main(void)\n{\n    return twice(2);\n}\n" }]);
+  assert.equal(b.ok, false);
+  const e = b.diags.find((d) => /undefined reference to `twice'/.test(d.msg));
+  assert.ok(e, b.log);
+  assert.deepEqual([e.file, e.line, e.sev], ["main.c", 4, "error"]);
+});
+
+test("a missing header is one clear error; no .c file is another", async () => {
+  const b = await eng.build([{ name: "main.c", text: '#include "nope.h"\nint main(void) { return 0; }\n' }]);
+  assert.deepEqual(b.diags.filter((d) => d.sev === "error").map((d) => [d.file, d.line]), [["main.c", 1]]);
+  assert.match(b.diags[0].msg, /nope\.h: No such file or directory/);
+  const none = await eng.build([{ name: "only.h", text: "int x;\n" }]);
+  assert.equal(none.ok, false);
+  assert.match(none.diags[0].msg, /no \.c file/);
+});
+
+test("parseDiagnostics keeps a failure without a known shape", () => {
+  assert.deepEqual(parseDiagnostics("gcc: fatal error: cannot execute 'cc1': No such file\ncompilation terminated.\n", true).map((d) => d.msg), ["cannot execute 'cc1': No such file"]);
+  assert.equal(parseDiagnostics("something odd\n", true)[0].msg, "something odd");
+  assert.deepEqual(parseDiagnostics("", false), []);
+});
+
+test("keyboard input reaches scanf, and the exit code comes back", async () => {
+  reset();
+  const b = await eng.build([{ name: "main.c", text: '#include <stdio.h>\nint main(void)\n{\n    int a, b;\n    printf("Two numbers: ");\n    if (scanf("%d %d", &a, &b) != 2) return 9;\n    printf("sum = %d\\n", a + b);\n    return 3;\n}\n' }]);
+  assert.equal(b.ok, true, b.log);
+  await eng.start("run");
+  await next(["running"]);
+  for (let i = 0; i < 100 && !out.includes("Two numbers: "); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(text(), "Two numbers: ", "the prompt shows before the program reads (line-buffered terminal)");
+  eng.input("3 4\n");
+  assert.deepEqual(await next(["exited", "error"]), { state: "exited", code: 3 });
+  assert.equal(text(), "Two numbers: 3 4\nsum = 7\n");       // the terminal echoes what was typed
+  reset();
+  await eng.start("run");
+  await next(["running"]);
+  eng.eof();                                                    // Ctrl+D: scanf fails, the program returns 9
+  assert.deepEqual(await next(["exited", "error"]), { state: "exited", code: 9 });
+});
+
+test("a crash without the debugger says which signal", async () => {
+  reset();
+  const b = await eng.build([{ name: "main.c", text: "int main(void)\n{\n    int *p = 0;\n    *p = 1;\n    return 0;\n}\n" }]);
+  assert.equal(b.ok, true, b.log);
+  await eng.start("run");
+  const end = await next(["exited", "error"]);
+  assert.deepEqual(end, { state: "error", signal: "SIGSEGV", msg: "Segmentation fault", debug: false });
+});
+
+test("debug: breakpoint, variables, call stack, step in, step out, watches, second breakpoint, exit", async () => {
+  reset();
+  assert.equal((await eng.build(week)).ok, true);
+  await eng.start("continue", [{ file: "week.c", line: 5 }, { file: "week.c", line: 42 }]);
+  let s = await next(["paused", "exited", "error"]);
+  assert.deepEqual([s.state, s.file, s.line, s.fn, s.reason, s.frame], ["paused", "week.c", 5, "warmest", "breakpoint", 0]);
+  const stack = await eng.stack();
+  assert.match(stack[0].args, /^t=0x[0-9a-f]+, n=7$/);
+  assert.deepEqual(stack.map((f) => [f.fn, f.file, f.line]), [["warmest", "week.c", 5], ["main", "main.c", 13]]);
+  assert.equal(stack[1].args, "");
+  let v = await eng.vars(0);
+  assert.deepEqual(v.args.map((n) => n.name), ["t", "n"]);
+  assert.equal(v.args[1].value, "7");
+  assert.deepEqual(v.locals.map((n) => n.name), ["best"]);       // i belongs to the loop, which has not begun
+  // the caller's frame: arrays come with their elements
+  v = await eng.vars(1);
+  const temps = v.locals.find((n) => n.name === "temps");
+  assert.equal(temps.type, "int [7]");
+  assert.deepEqual(temps.kids.map((k) => [k.name, k.value]), [["0", "14"], ["1", "17"], ["2", "21"], ["3", "24"], ["4", "19"], ["5", "11"], ["6", "17"]]);
+  assert.equal(temps.value, "");
+  assert.equal(temps.st, false);
+
+  assert.deepEqual(await eng.watch("n * 2"), { name: "n * 2", type: "int", value: "14" });
+  assert.match((await eng.watch("nosuch")).error, /^No symbol "nosuch" in current context\.$/);
+  assert.deepEqual((await eng.watch("temps[1]", 1)).value, "17", "a watch is read in the frame that is picked");
+
+  await eng.resume("out");
+  s = await next(["paused"]);
+  assert.deepEqual([s.file, s.line, s.fn], ["main.c", 13, "main"]);
+  assert.deepEqual(s.returned, { fn: "warmest", value: "24" });
+  await eng.resume("next");
+  s = await next(["paused"]);
+  assert.equal(s.line, 14);
+  await eng.resume("step");
+  s = await next(["paused"]);
+  assert.deepEqual([s.file, s.line, s.fn, s.reason], ["week.c", 20, "coldest", "step"]);
+
+  // only the second breakpoint is left; the program runs on to it
+  await eng.setBreakpoints([{ file: "week.c", line: 42 }]);
+  await eng.resume("continue");
+  s = await next(["paused", "exited"]);
+  assert.deepEqual([s.file, s.line, s.fn, s.reason], ["week.c", 42, "average", "breakpoint"]);
+  v = await eng.vars(0);
+  const t = v.args.find((n) => n.name === "t");
+  assert.match(t.value, /^0x[0-9a-f]+$/);
+  assert.deepEqual(t.kids.map((k) => [k.name, k.value]), [["*t", "14"]]);      // a pointer shows what it points to
+  assert.equal(v.locals.find((n) => n.name === "sum").value, "123");
+
+  await eng.resume("continue");
+  assert.deepEqual(await next(["exited", "error"]), { state: "exited", code: 0 });
+  assert.equal(text(), read("proj/bug.out"), "everything the program printed arrived, and gdb's own line did not");
+  assert.deepEqual(await eng.stack(), []);
+});
+
+test("debug from the first line: Next walks main, struct and string values read well", async () => {
+  reset();
+  const src = '#include <stdio.h>\nstruct point { int x; double y; };\nint main(void)\n{\n    struct point p = { 3, 1.5 };\n    char name[8] = "Zed";\n    const char *msg = "hi";\n    printf("%d %s %s\\n", p.x, name, msg);\n    return 0;\n}\n';
+  assert.equal((await eng.build([{ name: "main.c", text: src }])).ok, true);
+  await eng.start("step");
+  let s = await next(["paused"]);
+  // gdb puts the start of this main on its "{" line (code that guards the arrays belongs to it): 4, not 5
+  assert.deepEqual([s.file, s.fn, s.reason], ["main.c", "main", "step"]);
+  const seen = [s.line];
+  while (s.line !== 8 && seen.length < 8) { await eng.resume("next"); s = await next(["paused"]); seen.push(s.line); }
+  assert.deepEqual(seen.slice(-4), [5, 6, 7, 8], `lines visited: ${seen}`);
+  const v = await eng.vars(0);
+  const p = v.locals.find((n) => n.name === "p");
+  assert.deepEqual([p.type, p.value, p.st], ["struct point", "", true]);
+  assert.deepEqual(p.kids.map((k) => [k.name, k.value]), [["x", "3"], ["y", "1.5"]]);
+  assert.equal(v.locals.find((n) => n.name === "name").value, '"Zed\\000\\000\\000\\000"');
+  assert.match(v.locals.find((n) => n.name === "msg").value, /^0x[0-9a-f]+ "hi"$/);
+  // stepping past the end of main lets the program finish, as gdb's own "next" does
+  for (let i = 0; i < 6 && s.state === "paused"; i++) { await eng.resume("next"); s = await next(["paused", "exited"]); }
+  assert.deepEqual(s, { state: "exited", code: 0 });
+  assert.equal(text(), "3 Zed hi\n");
+});
+
+test("debug: a crash stops on its line with the variables still readable", async () => {
+  reset();
+  assert.equal((await eng.build([{ name: "main.c", text: "int fill(int *p, int n)\n{\n    p[n] = 7;\n    return n;\n}\nint main(void)\n{\n    return fill(0, 2);\n}\n" }])).ok, true);
+  await eng.start("continue", []);
+  const s = await next(["paused", "exited", "error"]);
+  assert.deepEqual([s.state, s.debug, s.signal, s.msg, s.file, s.line, s.fn], ["error", true, "SIGSEGV", "Segmentation fault", "main.c", 3, "fill"]);
+  assert.deepEqual((await eng.vars(0)).args.map((n) => [n.name, n.value]), [["p", "0x0"], ["n", "2"]]);
+  assert.deepEqual((await eng.stack()).map((f) => f.fn), ["fill", "main"]);
+  await eng.stop();
+  assert.equal(eng.state, "idle");
+});
+
+test("debug: a breakpoint set while the program waits for input is hit; Pause shows where it waits", async () => {
+  reset();
+  const src = '#include <stdio.h>\nint main(void)\n{\n    int n = 0;\n    scanf("%d", &n);\n    n = n * 2;\n    printf("%d\\n", n);\n    return 0;\n}\n';
+  assert.equal((await eng.build([{ name: "main.c", text: src }])).ok, true);
+  await eng.start("continue", []);
+  await next(["running"]);
+  await new Promise((r) => setTimeout(r, 300));          // now it sits in scanf
+  await eng.setBreakpoints([{ file: "main.c", line: 7 }]);
+  assert.equal(eng.state, "running", "placing the breakpoint is not a stop the page sees");
+  await eng.pause();
+  let s = await next(["paused"]);
+  assert.deepEqual([s.reason, s.file, s.line, s.fn], ["pause", "main.c", 5, "main"]);
+  assert.ok(s.frame > 0, "the top frames are inside the C library");
+  await eng.resume("continue");
+  await next(["running"]);
+  eng.input("21\n");
+  s = await next(["paused", "exited"]);
+  assert.deepEqual([s.state, s.line, s.reason], ["paused", 7, "breakpoint"]);
+  assert.equal((await eng.vars(0)).locals[0].value, "42");
+  await eng.resume("out");                                 // gdb refuses to step out of main: we stay put and say why
+  s = await next(["paused"]);
+  assert.equal(s.line, 7);
+  assert.match(s.note, /outermost/);
+  await eng.resume("continue");
+  assert.deepEqual(await next(["exited"]), { state: "exited", code: 0 });
+  assert.equal(text(), "21\n42\n");
+});
+
+test("reference: the engine's Step into visits the lines gdb's own `step` visits", async () => {
+  reset();
+  assert.equal((await eng.build(week)).ok, true);
+  const N = 50;                                             // the whole program is about 59 stops; past its end gdb has nothing to print
+  // gdb itself, driven from its command line in the same guest
+  const args = ["-q", "-nx", "-batch", "-ex", "break main", "-ex", "run", ...Array(N).fill(["-ex", "step"]).flat(), "/tmp/prog"];
+  const cli = (await vm.exec("gdb", args, { cwd: PROJECT })).stdout.split("\n");
+  // a stop prints either "func (args) at file:line" then "line<TAB>source", or only "line<TAB>source"
+  const want = cli.map((l) => /^(\d+)\t/.exec(l)).filter(Boolean).map((m) => +m[1]);
+  assert.ok(want.length >= N, `gdb printed ${want.length} stops`);
+  await eng.start("step");
+  const got = [(await next(["paused"])).line];
+  for (let i = 0; i < N; i++) { await eng.resume("step"); got.push((await next(["paused"])).line); }
+  await eng.stop();
+  assert.deepEqual(got, want.slice(0, got.length));
+});
+
+// Where this guest (arm64 Linux, musl libc) rightly prints something else than the reference (x86 Windows, MinGW).
+// [line of the reference, line here, why]. The site's Help lists the same four.
+const PLATFORM = {
+  t03_floats: [["1000.0 0.3", "1000.0 0.2", "printf(\"%.1f\", 0.25): an exact half goes to the even digit here, away from zero in MinGW's printf"]],
+  t13_convert: [["2 4 4", "2 8 4", "sizeof(long) is 8 on 64-bit Linux and 4 on Windows"]],
+  t16_misc: [["75 0 69 56 83 32767", "60 39 38 40 48 2147483647", "rand() and RAND_MAX belong to the C library"]],
+  t19_order: [
+    ["<1><2><3> 3 2 1", "<1><2><3> 1 2 3", "C leaves the order of evaluating function arguments open: arm64 gcc goes left to right, x86 gcc right to left"],
+    ["<4><5> 54", "<4><5> 45", "the same, for two(next(), next())"],
+  ],
+};
+
+test("the user's gcc options are used, and the defaults accept pre-C99 habits as gcc 13 does", async () => {
+  const old = [{ name: "main.c", text: "#include <stdio.h>\nvoid show();\nmain()\n{\n    show(5);\n    return 0;\n}\nvoid show(int n) { printf(\"%d\\n\", n); }\n" }];
+  let b = await eng.build(old);
+  assert.equal(b.ok, true, b.log);
+  assert.ok(b.diags.some((d) => d.sev === "warning" && /return type defaults to 'int'/.test(d.msg)), b.log);
+  b = await eng.build(old, "-std=c23");
+  assert.equal(b.ok, false, "C23 refuses the same file");
+  b = await eng.build([{ name: "main.c", text: "int main(void) { int unused; return 0; }\n" }], "-Wall -Werror");
+  assert.equal(b.ok, false);
+  assert.match(b.diags[0].msg, /unused variable.*-Werror/);
+});
+
+test("reference: every program in tests/ref prints what real GCC's build prints", async (t) => {
+  const names = readdirSync(here + "ref").filter((f) => f.endsWith(".c")).map((f) => f.slice(0, -2)).sort();
+  assert.ok(names.length >= 20);
+  for (const name of names) {
+    await t.test(name, async () => {
+      reset();
+      const b = await eng.build([{ name: "main.c", text: read(`ref/${name}.c`) }]);
+      assert.equal(b.ok, true, b.log);
+      await eng.start("run");
+      await next(["running"]);
+      if (existsSync(`${here}ref/${name}.in`)) eng.input(read(`ref/${name}.in`));
+      eng.eof();
+      const end = await next(["exited", "error"]);
+      assert.deepEqual(end, { state: "exited", code: +read(`ref/${name}.code`) });
+      // a terminal echoes the typed input and ^D; the reference was made with a file as input
+      const typed = existsSync(`${here}ref/${name}.in`) ? read(`ref/${name}.in`) : "";
+      let want = read(`ref/${name}.out`);
+      for (const [windows, linux] of PLATFORM[name] || []) {
+        assert.ok(want.includes(windows + "\n"), `the reference of ${name} no longer has the line "${windows}"`);
+        want = want.replace(windows + "\n", linux + "\n");
+      }
+      assert.equal(stripEcho(text(), typed), want);
+    });
+  }
+});
+
+// removes the terminal's echo of the typed lines (each appears once, at the start of a line or after a prompt)
+function stripEcho(shown, typed) {
+  let s = shown;
+  for (const line of typed.split("\n").filter(Boolean)) { const at = s.indexOf(line + "\n"); if (at >= 0) s = s.slice(0, at) + s.slice(at + line.length + 1); }
+  return s.replace(/\^D\x08\x08/g, "");
+}

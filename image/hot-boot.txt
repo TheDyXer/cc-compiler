@@ -1,0 +1,18 @@
+# What a boot of the image to the first command reads, in that order: these files come first in the image.
+# Taken from unkernel's guest/distro/alpine/boot-files (GPL-2.0-or-later, (C) 2026 Pooya Parsa), recorded there
+# by a traced boot of the same Alpine image this one is built on. Refresh it when the unkernel version changes.
+bin/busybox
+etc/group
+etc/hostname
+etc/inittab
+etc/kw-binfmt.sh
+etc/passwd
+etc/profile
+etc/profile.d/20locale.sh
+etc/profile.d/kw-apk.sh
+etc/profile.d/kw-home.sh
+etc/profile.d/kw-prompt.sh
+lib/ld-musl-aarch64.so.1
+usr/lib/kw-distro
+usr/lib/kw-image
+usr/lib/os-release

@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cc: a C compiler and debugger in your browser</title>
+<meta name="description" content="Write, run and step through C programs in the browser. The real GCC and GDB run inside this tab: nothing to install, and your code never leaves your computer.">
+<link rel="canonical" href="https://cc.colombus.fun/">
+<meta property="og:title" content="cc: a C compiler and debugger in your browser">
+<meta property="og:description" content="The real GCC and GDB, running inside a browser tab. Breakpoints, stepping, watches, call stack. Nothing to install.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://cc.colombus.fun/">
+<meta name="theme-color" content="#FFFFFF">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<link rel="modulepreload" href="app.js">
+</head>
+<body>
+<header class="bar">
+  <div class="brand" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+  <h1>cc <span>C compiler and debugger</span></h1>
+  <div class="keys" id="keys" role="toolbar" aria-label="Build and debug">
+    <button class="key" data-act="build" title="Compile the code and list the errors"><span>Build</span><kbd>Ctrl+F9</kbd></button>
+    <button class="key" data-act="run" title="Build, then run without stopping at breakpoints"><span>Run</span><kbd>F9</kbd></button>
+    <i class="gap"></i>
+    <button class="key go" data-act="debug" title="Start the debugger, or continue to the next breakpoint"><span>Debug / Continue</span><kbd>F8</kbd></button>
+    <button class="key move" data-act="next" title="Run one line; a function call counts as one line"><span>Next line</span><kbd>F7</kbd></button>
+    <button class="key move" data-act="step" title="Run one line, going inside a function that is called"><span>Step into</span><kbd>Shift+F7</kbd></button>
+    <button class="key move" data-act="out" title="Run until the current function returns"><span>Step out</span><kbd>Ctrl+F7</kbd></button>
+    <button class="key" data-act="pause" title="Stop a running program where it is, to look at it"><span>Pause</span><kbd>Ctrl+C</kbd></button>
+    <button class="key stop" data-act="stop" title="End the program"><span>Stop</span><kbd>Shift+F8</kbd></button>
+  </div>
+  <p class="state" id="state" role="status" aria-live="polite" data-kind="idle">Ready</p>
+  <button class="chip" id="engine" data-kind="boot" title="What compiles and runs your code. Click for details.">Starting…</button>
+  <button class="text" id="help-btn">Help</button>
+</header>
+<div class="notice" id="notice" role="alert" hidden>
+  <p id="notice-text"></p>
+  <button class="text" id="notice-do" hidden>Reload the page</button>
+  <button class="text" id="notice-x" aria-label="Close this message">×</button>
+</div>
+<main id="app">
+  <section class="editor-pane" aria-label="Source code">
+    <div class="tabbar">
+      <div class="tabs" id="tabs" role="tablist" aria-label="Files"></div>
+      <button class="tab add" id="add" aria-label="New file" title="New file">+</button>
+      <div class="tools">
+        <button class="text" id="clear-bp" title="Remove every breakpoint in all files">Remove breakpoints</button>
+        <button class="text" id="new-btn" title="Start an empty project">New</button>
+        <button class="text" id="open-btn" title="Add .c and .h files from this computer">Open files…</button>
+        <button class="text" id="save-btn" title="Download the file in the open tab">Save file</button>
+        <select class="text" id="examples" aria-label="Load an example program" title="Load an example program"></select>
+        <button class="text" id="opts-btn" title="Options passed to gcc">Options</button>
+        <input type="file" id="open-in" accept=".c,.h,.txt" multiple hidden>
+      </div>
+    </div>
+    <p class="lock" id="lock">Press Stop to edit the code</p>
+    <div class="ed" id="ed">
+      <div class="ed-in">
+        <div class="gut" id="gut" title="Click a line number to set or remove a breakpoint">
+          <div id="lines"></div>
+          <svg id="pc" viewBox="0 0 12 14" aria-hidden="true"><path d="M1.5 1.5 10.5 7 1.5 12.5Z"/></svg>
+        </div>
+        <div class="txt">
+          <div class="mark" id="mark"></div>
+          <pre class="hl" id="hl" aria-hidden="true"></pre>
+          <textarea id="src" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" aria-label="Code of the open file"></textarea>
+        </div>
+      </div>
+    </div>
+  </section>
+  <aside class="side" aria-label="Debugger">
+    <section class="panel" id="watch-panel">
+      <h2>Watches</h2>
+      <div class="tree" id="tree"></div>
+      <form id="watch-form">
+        <input id="watch-in" placeholder="Add a watch, e.g. t[i]" aria-label="New watch: a variable or an expression" autocomplete="off" spellcheck="false">
+        <button class="text">Add</button>
+      </form>
+    </section>
+    <section class="panel" id="stack-panel">
+      <h2>Call stack</h2>
+      <ol id="stack"></ol>
+    </section>
+  </aside>
+  <div class="split" id="split" role="separator" aria-orientation="horizontal" aria-label="Height of the console" tabindex="0"></div>
+  <section class="bottom" aria-label="Output">
+    <div class="btabs" role="tablist">
+      <button role="tab" id="tab-console" aria-selected="true" aria-controls="console">Console</button>
+      <button role="tab" id="tab-build" aria-selected="false" aria-controls="build">Build messages</button>
+    </div>
+    <div class="console" id="console" role="tabpanel" aria-labelledby="tab-console">
+      <pre id="out" aria-live="off"></pre>
+      <form id="in-form">
+        <label for="in">Input</label>
+        <input id="in" autocomplete="off" spellcheck="false" disabled placeholder="No program is running">
+      </form>
+    </div>
+    <div class="build" id="build" role="tabpanel" aria-labelledby="tab-build" hidden></div>
+  </section>
+</main>
+<dialog id="help" aria-labelledby="help-title">
+  <h2 id="help-title">How to use it</h2>
+  <ol>
+    <li><b>Run.</b> Press Run (F9). What the program prints shows in the Console; what it asks for, you type in the Input line under it.</li>
+    <li><b>Set a breakpoint.</b> Click a line number. A red dot appears; click again to remove it (or press F5 on the line).</li>
+    <li><b>Press Debug / Continue (F8).</b> The program runs and stops at the breakpoint. The yellow arrow shows the line that runs next.</li>
+    <li><b>Step.</b> Next line (F7) runs one line. Step into (Shift+F7) goes inside the function that the line calls. Step out (Ctrl+F7) finishes the current function and says what it returned.</li>
+    <li><b>Read the variables.</b> Watches lists the function arguments and the local variables. A value that just changed is red. Add your own in the box below the list, for example <code>t[i]</code> or <code>*p</code>.</li>
+    <li><b>Fix the code.</b> Press Stop, edit, then run again.</li>
+  </ol>
+  <h3>Your files</h3>
+  <p>Press New and paste the code, or use Open files. The + adds a file, a double-click on a tab renames it. Every .c file is compiled; a .h file is used where a <code>#include "name.h"</code> names it. Your work is kept in this browser and is never uploaded.</p>
+  <h3>What runs here</h3>
+  <p>The real <b>GCC</b> compiler and the real <b>GDB</b> debugger, the tools behind Code::Blocks. They run on a small Linux inside this tab (<a href="https://github.com/pithings/unkernel" rel="noopener">unkernel</a>, WebAssembly), so there is no server that sees your code. The first visit downloads about 25 MB; after that it starts in a second. The keys are the ones of Code::Blocks.</p>
+  <h3>Different from a Windows PC</h3>
+  <p>Your program runs on 64-bit Linux, so a few answers differ from Code::Blocks on Windows: <code>long</code> has 8 bytes, not 4; <code>rand()</code> gives other numbers; <code>printf("%.1f", 0.25)</code> prints 0.2, not 0.3; and in <code>f(a(), b())</code> the arguments are worked out left to right. <code>system("cls")</code> and <code>system("pause")</code> work; <code>&lt;conio.h&gt;</code> and <code>&lt;windows.h&gt;</code> do not exist here.</p>
+  <h3>Without internet</h3>
+  <p>What a visit downloads is kept in this browser, so the next visit starts at once, also offline for what you used before. To have all of it (80 MB, every header and tool), press: <button class="text" id="offline-btn">Keep everything for offline use</button> <span id="offline-say" role="status"></span></p>
+  <h3>Lite interpreter</h3>
+  <p>A browser without the needed WebAssembly feature (JSPI) gets a small C interpreter instead. It is made for school programs and steps like GDB, but it does not know <span id="limits"></span>.</p>
+  <p class="fine"><a href="licenses.html">Licenses and source code</a> of the software this page runs.</p>
+  <form method="dialog"><button class="key">Close</button></form>
+</dialog>
+<dialog id="opts" aria-labelledby="opts-title">
+  <h2 id="opts-title">Compiler options</h2>
+  <p>These go to <code>gcc</code> with every Build, before the file names. <code>-g -O0</code> are always there, so the debugger can follow the code line by line.</p>
+  <form method="dialog">
+    <label for="flags">gcc options</label>
+    <input id="flags" spellcheck="false" autocomplete="off" autocapitalize="off">
+    <p class="fine">The default makes gcc 15 accept what the gcc of a school PC accepts: <code>-std=gnu17</code> (not C23), <code>-fpermissive</code> (old habits like <code>main()</code> are warnings, not errors), <code>-fsigned-char</code> (<code>char</code> is signed, as on a PC). Try <code>-Wextra</code>, <code>-std=c23</code> or <code>-Werror</code>.</p>
+    <div class="row-end">
+      <button class="text" type="button" id="flags-default">Back to the default</button>
+      <button class="text" value="">Cancel</button>
+      <button class="key go" value="save">Save</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="ask" aria-labelledby="ask-text">
+  <p id="ask-text"></p>
+  <form method="dialog">
+    <button class="key stop" id="ask-yes" value="yes"></button>
+    <button class="text" value="">Cancel</button>
+  </form>
+</dialog>
+<noscript><p style="padding:16px">This page is a C compiler that runs in the browser, so it needs JavaScript.</p></noscript>
+<script type="module" src="app.js"></script>
+</body>
+</html>

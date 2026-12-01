@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Licenses and source code · cc</title>
+<meta name="description" content="The open-source software that cc.colombus.fun runs in your browser, with its licenses and where to get the source code.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<style>
+  body { max-width: 760px; margin: 0 auto; padding: 28px 18px 60px; background: #EEF1F4; color: #18222E; font: 15px/1.6 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; }
+  h1 { margin: 0 0 4px; font: 600 24px/1.2 "Cascadia Mono", Consolas, Menlo, monospace; letter-spacing: -.01em; }
+  h2 { margin: 30px 0 6px; font-size: 17px; }
+  p { margin: 8px 0; }
+  a { color: #2458D6; }
+  code { padding: 0 3px; border-radius: 3px; background: #fff; font: 13.5px "Cascadia Mono", Consolas, Menlo, monospace; }
+  table { width: 100%; border-collapse: collapse; background: #fff; font: 13px/1.5 "Cascadia Mono", Consolas, Menlo, monospace; }
+  th, td { padding: 4px 10px; border-bottom: 1px solid #E6EAEF; text-align: left; vertical-align: top; }
+  th { background: #E3E8ED; font: 600 12px/1.5 "Segoe UI", system-ui, sans-serif; }
+  .box { overflow-x: auto; border: 1px solid #D3DAE2; border-radius: 8px; }
+</style>
+</head>
+<body>
+<p><a href="./">← back to the compiler</a></p>
+<h1>Licenses and source code</h1>
+<p>cc.colombus.fun is a static page. Everything below is downloaded by your browser and runs on your own computer; none of it runs on a server of ours. All of it is free software, and this page says where each part comes from and where its source code is.</p>
+
+<h2>The Linux kernel and its loader: unkernel</h2>
+<p><a href="https://github.com/pithings/unkernel" rel="noopener">unkernel</a> @UNKERNEL@ by Pooya Parsa: a Linux 7.3 kernel compiled to WebAssembly with a small base system (busybox), and the JavaScript that boots it. The kernel and base system are under the GNU GPL version 2; the JavaScript SDK is under the MIT license. Used here unchanged, from the npm package <code>unkernel@@UNKERNEL@</code>.</p>
+<p>Source code: <a href="https://github.com/pithings/unkernel/tree/@COMMIT@" rel="noopener">github.com/pithings/unkernel at commit @COMMIT@</a> (its <code>setup.sh</code> rebuilds the kernel file). License texts as shipped with it: <a href="@UKDIR@LICENSE.txt">GPL-2.0</a>, <a href="@UKDIR@LICENSE-MIT.txt">MIT</a>, and <a href="@UKDIR@THIRD-PARTY.md">the notices of the parts inside it</a>.</p>
+
+<h2>The disk image: Alpine Linux with GCC and GDB</h2>
+<p>The compiler, the debugger and everything around them are the unchanged arm64 packages of <a href="https://alpinelinux.org/" rel="noopener">Alpine Linux</a> 3.24, installed with Alpine's own package manager on top of unkernel's Alpine image and packed into one file. Each package keeps its own license, listed below. The image adds two tiny shell scripts of its own, <code>cls</code> and <code>pause</code>.</p>
+<p>Source code: every package name below links to its page at Alpine, which names the exact version and its build recipe in <a href="https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.24-stable" rel="noopener">Alpine's aports repository</a> (branch <code>3.24-stable</code>); the recipe names the upstream source archive and the patches Alpine applies. Alpine keeps the archives at <a href="https://distfiles.alpinelinux.org/distfiles/v3.24/" rel="noopener">distfiles.alpinelinux.org</a>.</p>
+<div class="box">
+<table>
+<thead><tr><th>Package</th><th>License</th></tr></thead>
+<tbody>
+<!--PACKAGES-->
+</tbody>
+</table>
+</div>
+
+<h2>Programs you compile</h2>
+<p>Your own programs are yours. GCC's runtime library and the musl C library that get linked into them allow that without conditions on your code (the GCC Runtime Library Exception, and the MIT license).</p>
+
+<h2>This page</h2>
+<p>The page itself (editor, debugger panels, the small C interpreter used as a fallback, and the glue to GCC and GDB) was written for this site. The image is packed with <a href="https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs-utils.git" rel="noopener">erofs-utils</a> 1.9.4 and unkernel's layout patch for it.</p>
+</body>
+</html>

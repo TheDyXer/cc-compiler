@@ -1,0 +1,726 @@
+// The page: editor, breakpoints, watches, call stack, console. It talks to one engine (see engine-gcc.js for the
+// contract): the real gcc and gdb where the browser can run them, the small interpreter where it cannot.
+import { TermBuffer } from "./term.js";
+import { LiteEngine, LITE_LIMITS } from "./engine-lite.js";
+import { DEFAULT_FLAGS } from "./engine-gcc.js";
+import { EXAMPLES } from "./examples.js";
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const STORE = "cc.v1";
+const LINE = 21;                 // height of one editor line in px; the CSS has the same number as --lh
+const HELLO = '#include <stdio.h>\n\nint main(void)\n{\n    printf("Hello!\\n");\n    return 0;\n}\n';
+const FIRST = EXAMPLES[0].files;
+const countLines = (s) => { let n = 1; for (let i = s.indexOf("\n"); i >= 0; i = s.indexOf("\n", i + 1)) n++; return n; };
+
+// ---------- state ----------
+let st = load();                 // what is kept between visits: files, open tab, breakpoints, watches, console height, gcc options
+let engine = null;               // the engine, once it has started
+let booting = null;              // the promise of it
+let built = null;                // the last build: { ok, diags, log }
+let active = false;              // a program is running or paused; while it is, the code cannot be edited
+let phase = "";                  // "running" | "paused" | "error" (crashed under the debugger), "" when nothing runs
+let waiting = false;             // the program sits in an input call (only the interpreter can tell)
+let working = false;             // a Build or a start is under way
+let stop = null;                 // where the program is paused or crashed: { file, line, crash }
+let frames = [];                 // call stack at that moment, innermost first
+let frameSel = 0;                // the frame whose variables are shown
+let vars = { args: [], locals: [] }, watchVals = [];
+let epoch = 0;                   // counts refreshes, so an answer that comes late is dropped
+let prevVals = new Map(), curVals = new Map();     // watch values at the previous stop and now, to mark changes
+const folded = new Map();        // watch tree: path -> opened by hand?
+let marks = new Map();           // file -> Map(line -> "error" | "warning") from the last build
+let lines = 1, charW = 8, tabOut = false, shownLine = 0;
+
+function fresh(files) { return { files: files.map((f) => ({ name: f.name, text: f.text })), cur: 0, bps: [], watches: [], flags: DEFAULT_FLAGS, bottom: Math.round(Math.min(210, Math.max(130, window.innerHeight * 0.27))) }; }
+function load() {
+  try {
+    const s = JSON.parse(localStorage.getItem(STORE));
+    if (s && Array.isArray(s.files) && s.files.length && s.files.every((f) => f && typeof f.name === "string" && typeof f.text === "string")) {
+      return {
+        files: s.files.map((f) => ({ name: f.name, text: f.text })),
+        cur: Math.min(Math.max(s.cur | 0, 0), s.files.length - 1),
+        bps: (Array.isArray(s.bps) ? s.bps : []).filter((b) => b && typeof b.file === "string" && b.line > 0).map((b) => ({ file: b.file, line: b.line | 0 })),
+        watches: (Array.isArray(s.watches) ? s.watches : []).filter((w) => typeof w === "string"),
+        flags: typeof s.flags === "string" ? s.flags : DEFAULT_FLAGS,
+        bottom: s.bottom > 80 ? s.bottom | 0 : 210,
+      };
+    }
+  } catch (e) { /* nothing stored, or storage is switched off: start with the example */ }
+  return fresh(FIRST);
+}
+let saveTimer = 0;
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => { try { localStorage.setItem(STORE, JSON.stringify(st)); } catch (e) { /* storage full or off: the work is just not kept */ } }, 250);
+}
+const file = () => st.files[st.cur];
+const live = () => active && (phase === "paused" || phase === "error");
+
+function setState(text, kind) { $("state").textContent = text; $("state").dataset.kind = kind || "idle"; }
+
+// a yes/no question inside the page (a browser confirm() box would freeze the tab)
+function ask(text, yes) {
+  return new Promise((resolve) => {
+    const d = $("ask");
+    $("ask-text").textContent = text;
+    $("ask-yes").textContent = yes;
+    d.returnValue = "";
+    d.onclose = () => resolve(d.returnValue === "yes");
+    d.showModal();
+  });
+}
+
+// ---------- file tabs ----------
+function renderTabs() {
+  const lock = active ? " disabled" : "";
+  $("tabs").innerHTML = st.files.map((f, i) =>
+    `<div class="tab${i === st.cur ? " on" : ""}" role="tab" aria-selected="${i === st.cur}" tabindex="0" data-i="${i}" title="Double-click to rename">` +
+    `<span class="nm">${esc(f.name)}</span>` +
+    (st.files.length > 1 ? `<button class="tx" data-close="${i}" aria-label="Delete ${esc(f.name)}" title="Delete this file"${lock}>×</button>` : "") + "</div>").join("");
+  for (const id of ["add", "new-btn", "open-btn", "examples", "opts-btn"]) $(id).disabled = active;
+}
+function openFile(i) {
+  if (i === st.cur) return;
+  st.cur = i;
+  renderTabs(); loadEditor(); save();
+}
+function rename(i) {
+  if (active) return;
+  const tab = $("tabs").querySelector(`.tab[data-i="${i}"] .nm`), old = st.files[i].name;
+  if (!tab) return;
+  tab.outerHTML = `<input class="rn" value="${esc(old)}" aria-label="File name" spellcheck="false">`;
+  const inp = $("tabs").querySelector(".rn");
+  let done = false;
+  const finish = (keep) => {
+    if (done) return;
+    done = true;
+    const name = inp.value.trim();
+    if (keep && name && name !== old) {
+      if (!/^[\w.-]+\.(c|h|txt)$/i.test(name) || name.startsWith("-")) setState("A file name ends in .c, .h or .txt and has no spaces: main.c, parking.h", "err");
+      else if (st.files.some((f, k) => k !== i && f.name === name)) setState(`There already is a file called ${name}`, "err");
+      else {
+        st.files[i].name = name;
+        for (const b of st.bps) if (b.file === old) b.file = name;
+        marks.delete(old);
+        setState("Ready");
+        save();
+      }
+    }
+    renderTabs(); renderGutter();
+  };
+  inp.addEventListener("keydown", (e) => { if (e.key === "Enter") finish(true); else if (e.key === "Escape") finish(false); e.stopPropagation(); });
+  inp.addEventListener("blur", () => finish(true));
+  inp.focus(); inp.select();
+}
+function addFile(name, text) {
+  const at = st.files.findIndex((f) => f.name === name);
+  if (at >= 0) st.files[at].text = text; else st.files.push({ name, text });
+  return at >= 0 ? at : st.files.length - 1;
+}
+$("tabs").addEventListener("click", async (e) => {
+  const close = e.target.closest("[data-close]"), tab = e.target.closest(".tab[data-i]");
+  if (e.target.closest(".rn")) return;
+  if (close) {
+    const i = +close.dataset.close, name = st.files[i].name;
+    if (!(await ask(`Delete ${name}? Its code is gone for good.`, "Delete file"))) return;
+    st.files.splice(i, 1);
+    st.bps = st.bps.filter((b) => b.file !== name);
+    st.cur = Math.min(st.cur > i ? st.cur - 1 : st.cur, st.files.length - 1);
+    renderTabs(); loadEditor(); save();
+  } else if (tab) openFile(+tab.dataset.i);
+});
+// the + sits next to the tab list, not in it: a list of tabs holds tabs only (screen readers count them)
+$("add").addEventListener("click", () => {
+  let n = 1;
+  while (st.files.some((f) => f.name === `file${n}.c`)) n++;
+  st.cur = addFile(`file${n}.c`, "");
+  renderTabs(); loadEditor(); save();
+  rename(st.cur);
+});
+$("tabs").addEventListener("dblclick", (e) => { const tab = e.target.closest(".tab[data-i]"); if (tab && !e.target.closest(".tx")) rename(+tab.dataset.i); });
+$("tabs").addEventListener("keydown", (e) => {
+  const tab = e.target.closest(".tab[data-i]");
+  if (!tab || e.target !== tab) return;
+  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openFile(+tab.dataset.i); }
+  else if (e.key === "F2") { e.preventDefault(); rename(+tab.dataset.i); }
+});
+
+function replaceProject(files) {
+  st = Object.assign(fresh(files), { watches: st.watches, bottom: st.bottom, flags: st.flags });
+  built = null; marks = new Map();
+  renderTabs(); loadEditor(); renderBuild(); renderWatches(); save();
+  setState("Ready");
+}
+$("new-btn").addEventListener("click", async () => {
+  if (await ask("Start an empty project? The code in all tabs is removed.", "Start empty project")) replaceProject([{ name: "main.c", text: HELLO }]);
+});
+$("examples").innerHTML = '<option value="">Examples…</option>' + EXAMPLES.map((x) => `<option value="${x.id}">${esc(x.title)}</option>`).join("");
+$("examples").addEventListener("change", async (e) => {
+  const x = EXAMPLES.find((y) => y.id === e.target.value);
+  e.target.value = "";
+  if (x && (await ask(`Load the example "${x.title}"? The code in all tabs is replaced.`, "Load example"))) replaceProject(x.files);
+});
+$("open-btn").addEventListener("click", () => $("open-in").click());
+$("open-in").addEventListener("change", async (e) => {
+  let last = -1;
+  for (const f of e.target.files) {
+    const name = f.name.replace(/[^\w.-]/g, "_").replace(/^-/, "_");       // a name the tab bar and the compiler both take
+    last = addFile(name, (await f.text()).replace(/\r\n?/g, "\n"));
+  }
+  e.target.value = "";
+  if (last < 0) return;
+  st.cur = last;
+  renderTabs(); loadEditor(); save();
+});
+$("save-btn").addEventListener("click", () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([file().text], { type: "text/plain" }));
+  a.download = file().name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+
+// ---------- editor ----------
+const HL = /(\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$))|("(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?)|(^[ \t]*#[ \t]*[a-z]+)|\b(?:(void|char|short|int|long|float|double|signed|unsigned|const|static|extern|struct|union|enum|typedef|bool|size_t|FILE)|(if|else|for|while|do|switch|case|default|break|continue|return|sizeof|goto))\b|((?:\b0[xX][0-9a-fA-F]+|\b\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+)[uUlLfF]*)/gm;
+function highlight(text) {
+  let out = "", last = 0, m;
+  HL.lastIndex = 0;
+  while ((m = HL.exec(text))) {
+    out += esc(text.slice(last, m.index)) + `<i class="${m[1] ? "c" : m[2] ? "s" : m[3] ? "p" : m[4] ? "t" : m[5] ? "k" : "n"}">${esc(m[0])}</i>`;
+    last = m.index + m[0].length;
+  }
+  return out + esc(text.slice(last));
+}
+function loadEditor() {
+  $("src").value = file().text;
+  lines = countLines(file().text);
+  paint();
+  $("ed").scrollTop = 0; $("ed").scrollLeft = 0;
+}
+function paint() {
+  $("hl").innerHTML = highlight(file().text) + "\n";
+  renderGutter();
+  placeMark();
+}
+function renderGutter() {
+  const box = $("lines"), name = file().name, mk = marks.get(name);
+  const bps = new Set(st.bps.filter((b) => b.file === name).map((b) => b.line));
+  let html = "";
+  for (let i = 1; i <= lines; i++) html += `<div class="ln${bps.has(i) ? " bp" : ""}${mk && mk.has(i) ? " " + mk.get(i) : ""}" data-l="${i}">${i}</div>`;
+  box.innerHTML = html;
+  $("clear-bp").disabled = !st.bps.length;
+}
+// the yellow arrow (or the red one after a crash, or the blue one for a caller picked in the call stack)
+function placeMark() {
+  let at = null, kind = "pc";
+  if (stop) {
+    if (frameSel > 0 && frames[frameSel]) { at = frames[frameSel]; kind = "frame"; }
+    else { at = stop; kind = stop.crash ? "crash" : "pc"; }
+  }
+  const show = !!at && at.file === file().name && at.line > 0, near = show && shownLine && Math.abs(at.line - shownLine) <= 3;
+  for (const el of [$("mark"), $("pc")]) {
+    el.style.display = show ? "" : "none";
+    el.style.transition = near ? "" : "none";      // slide to a neighbouring line, jump anywhere else (a long slide looks like a wrong line)
+    if (show) { el.style.transform = `translateY(${(at.line - 1) * LINE}px)`; el.dataset.kind = kind; }
+  }
+  shownLine = show ? at.line : 0;
+}
+function reveal(line) {
+  const ed = $("ed"), y = (line - 1) * LINE;
+  if (y < ed.scrollTop + LINE || y > ed.scrollTop + ed.clientHeight - 4 * LINE) ed.scrollTop = Math.max(0, y - ed.clientHeight / 2);
+}
+function goTo(name, line, select) {
+  const i = st.files.findIndex((f) => f.name === name);
+  if (i < 0 || !(line > 0)) return;
+  if (i !== st.cur) { st.cur = i; renderTabs(); loadEditor(); }
+  reveal(line);
+  placeMark();
+  if (select) {            // show the line of a build message by selecting it
+    const ta = $("src"), text = ta.value;
+    let a = 0;
+    for (let k = 1; k < line; k++) { const n = text.indexOf("\n", a); if (n < 0) break; a = n + 1; }
+    const b = text.indexOf("\n", a);
+    ta.focus({ preventScroll: true });
+    ta.setSelectionRange(a, b < 0 ? text.length : b);
+  }
+}
+// keeps the caret in view: the textarea is as big as the code, so it is the box around it that scrolls
+function followCaret() {
+  const ta = $("src"), ed = $("ed"), before = ta.value.slice(0, ta.selectionStart), gw = $("gut").offsetWidth;
+  const y = (countLines(before) - 1) * LINE, x = gw + 12 + (before.length - before.lastIndexOf("\n") - 1) * charW;
+  if (y < ed.scrollTop) ed.scrollTop = y;
+  else if (y + 3 * LINE > ed.scrollTop + ed.clientHeight) ed.scrollTop = y + 3 * LINE - ed.clientHeight;
+  if (x - 3 * charW < ed.scrollLeft + gw) ed.scrollLeft = Math.max(0, x - gw - 6 * charW);
+  else if (x + 3 * charW > ed.scrollLeft + ed.clientWidth) ed.scrollLeft = x + 6 * charW - ed.clientWidth;
+}
+$("src").addEventListener("input", () => {
+  const ta = $("src"), f = file(), n = countLines(ta.value), delta = n - lines;
+  if (delta) {             // lines were added or removed: breakpoints below move along with their code
+    const caret = countLines(ta.value.slice(0, ta.selectionStart)), seen = new Set();
+    for (const b of st.bps) if (b.file === f.name && b.line > (delta > 0 ? caret - delta : caret)) b.line = Math.max(b.line + delta, caret);
+    st.bps = st.bps.filter((b) => { const k = b.file + ":" + b.line; if (seen.has(k)) return false; seen.add(k); return true; });
+  }
+  f.text = ta.value; lines = n;
+  marks.delete(f.name);    // the build messages no longer match this text
+  paint(); save(); followCaret();
+});
+function typeText(t) {
+  const ta = $("src");
+  if (document.execCommand && document.execCommand("insertText", false, t)) return;      // keeps Ctrl+Z working
+  ta.setRangeText(t, ta.selectionStart, ta.selectionEnd, "end");
+  ta.dispatchEvent(new Event("input"));
+}
+$("src").addEventListener("keydown", (e) => {
+  const ta = $("src");
+  if (e.key === "Escape") { tabOut = true; return; }       // Esc, then Tab: leave the editor with the keyboard
+  if (e.ctrlKey || e.altKey || e.metaKey || ta.readOnly) return;
+  if (e.key === "Tab" && !e.shiftKey && !tabOut) { e.preventDefault(); typeText("    "); }
+  else if (e.key === "Enter") {
+    const before = ta.value.slice(0, ta.selectionStart), cur = before.slice(before.lastIndexOf("\n") + 1);
+    e.preventDefault();
+    typeText("\n" + /^[ \t]*/.exec(cur)[0] + (/\{\s*$/.test(cur) ? "    " : ""));
+  }
+  tabOut = false;
+});
+$("src").addEventListener("keyup", (e) => { if (/^(Arrow|Page|Home|End)/.test(e.key)) followCaret(); });
+function pushBreakpoints() { if (active && engine) engine.setBreakpoints(st.bps).catch(fail); }
+$("clear-bp").addEventListener("click", () => { st.bps = []; pushBreakpoints(); renderGutter(); save(); });
+$("gut").addEventListener("click", (e) => { const row = e.target.closest(".ln"); if (row) toggleBp(+row.dataset.l); });
+function toggleBp(line) {
+  const name = file().name, i = st.bps.findIndex((b) => b.file === name && b.line === line);
+  if (i >= 0) st.bps.splice(i, 1); else st.bps.push({ file: name, line });
+  pushBreakpoints();
+  renderGutter(); save();
+}
+
+// ---------- the engine ----------
+// A program can print far faster than a page can draw. What it prints is collected and drawn at most 30 times a
+// second; of a flood only the end is kept, since the console shows no more than that anyway.
+let outBuf = "", outTimer = 0;
+function output(text) {
+  outBuf += text;
+  if (outBuf.length > 400000) outBuf = outBuf.slice(-300000);
+  if (!outTimer) outTimer = setTimeout(flushOutput, 33);
+}
+function flushOutput() {
+  clearTimeout(outTimer);
+  outTimer = 0;
+  if (!outBuf) return;
+  const text = outBuf;
+  outBuf = "";
+  term.write(text);
+}
+const handlers = {
+  output,
+  clear: () => { outBuf = ""; term.clear(); },
+  state: (s) => onState(s),
+  lost: (why) => {
+    engine = null;
+    if (active) endSession("Stopped");
+    notice(`The compiler stopped: ${why}. Your code is safe in this page.`, "reload");
+    chip("Compiler stopped", "lite");
+    setState("The compiler stopped. Reload the page to start it again", "err");
+  },
+};
+function chip(text, kind) { $("engine").textContent = text; $("engine").dataset.kind = kind; }
+// a message bar under the header; `action` is "reload", "lite" (switch to the small interpreter) or nothing
+function notice(text, action) {
+  $("notice-text").textContent = text;
+  $("notice-do").hidden = !action;
+  $("notice-do").textContent = action === "lite" ? "Use the Lite interpreter now" : "Reload the page";
+  $("notice-do").dataset.do = action || "";
+  $("notice").hidden = false;
+}
+$("notice-x").addEventListener("click", () => { $("notice").hidden = true; });
+$("notice-do").addEventListener("click", (e) => { if (e.target.dataset.do === "lite") location.search = "?engine=lite"; else location.reload(); });
+const loadScript = (src) => new Promise((ok, bad) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = () => bad(new Error(`could not load ${src}`)); document.head.append(s); });
+
+// The service worker keeps what is downloaded (sw.js). On a first visit we give it a moment to take over before
+// the big download starts, so that visit's megabytes are already kept. No worker (private window, old browser):
+// the page works the same, it just downloads again next time.
+async function keepDownloads() {
+  if (!("serviceWorker" in navigator)) return;
+  try {
+    await navigator.serviceWorker.register("/sw.js");
+    if (!navigator.serviceWorker.controller) {
+      await Promise.race([new Promise((ok) => navigator.serviceWorker.addEventListener("controllerchange", ok, { once: true })), new Promise((ok) => setTimeout(ok, 3000))]);
+    }
+  } catch (e) { console.warn("no service worker: downloads are not kept between visits", e); }
+}
+
+function boot() {
+  const lite = new URLSearchParams(location.search).get("engine") === "lite";
+  booting = (async () => {
+    await keepDownloads();
+    if (!lite) {
+      // a first visit downloads about 25 MB; on a slow line that takes a while, and there is a quicker way to start
+      const slow = setTimeout(() => notice("The compiler is still downloading (about 25 MB on a first visit). You can wait, or start right away with the small built-in interpreter.", "lite"), 40000);
+      try {
+        chip("Starting the compiler…", "boot");
+        const { startGcc } = await import("./vm.js");
+        const e = await startGcc(handlers, (stage) => chip(stage + "…", "boot"));
+        chip(`GCC ${e.version[0]} · GDB ${e.version[1]}`, "gcc");
+        if ($("notice-do").dataset.do === "lite") $("notice").hidden = true;      // it arrived after all
+        return e;
+      } catch (err) {
+        console.error(err);
+        notice(`The full compiler could not start: ${err.message}. This page now uses its small built-in C interpreter, which runs school-size programs but does not know ${LITE_LIMITS}.`, err.unsupported ? "" : "reload");
+      } finally { clearTimeout(slow); }
+    }
+    await loadScript(new URL("./cc-lite.js", import.meta.url).href);
+    chip("Lite interpreter", "lite");
+    return new LiteEngine(self.CC, handlers);
+  })();
+  booting.then((e) => {
+    engine = e;
+    document.body.dataset.engine = e.name;
+    refresh();
+  }, (err) => { console.error(err); chip("No compiler", "lite"); setState(`Nothing can run the code here: ${err.message}`, "err"); });
+}
+async function getEngine() {
+  if (!engine) {
+    setState("Starting the compiler. The first visit downloads about 25 MB, later ones start at once", "wait");
+    await booting;
+    if (!engine) setState("The compiler stopped. Reload the page to start it again", "err");       // it started, and was lost since
+  }
+  return engine;
+}
+// something went wrong between the page and the engine: say it, and leave the page usable
+function fail(e) {
+  console.error(e);
+  if (active) endSession("Stopped");
+  setState(`That did not work: ${e && e.message ? e.message : e}`, "err");
+}
+
+// ---------- build ----------
+async function build() {
+  if (active) endSession("Stopped");
+  const eng = await getEngine();
+  if (!eng) return false;
+  setState("Building…", "run");
+  built = await eng.build(st.files, st.flags);
+  marks = new Map();
+  for (const d of built.diags) {
+    if (d.sev === "note" || !d.file || !(d.line > 0)) continue;
+    if (!marks.has(d.file)) marks.set(d.file, new Map());
+    if (marks.get(d.file).get(d.line) !== "error") marks.get(d.file).set(d.line, d.sev);
+  }
+  renderBuild(); renderGutter();
+  const errors = built.diags.filter((d) => d.sev === "error"), w = built.diags.filter((d) => d.sev === "warning").length;
+  if (!built.ok) {
+    const first = errors.find((d) => d.file && d.line > 0) || errors[0];
+    const n = Math.max(errors.length, 1);
+    setState(`Build failed: ${n} error${n === 1 ? "" : "s"}.` + (first && first.file && first.line > 0 ? ` The first one is in ${first.file}, line ${first.line}` : first ? ` ${first.msg}` : ""), "err");
+    showBottom("build");
+    if (first && first.file) goTo(first.file, first.line, true);
+  } else setState(w ? `Build finished with ${w} warning${w === 1 ? "" : "s"}` : "Build finished: no errors");
+  return built.ok;
+}
+function renderBuild() {
+  const ds = built ? built.diags : [], e = ds.filter((d) => d.sev === "error").length, w = ds.filter((d) => d.sev === "warning").length;
+  $("build").innerHTML = ds.map((d, i) =>
+    `<button class="msg ${esc(d.sev)}" data-d="${i}"${d.file && d.line > 0 ? "" : " disabled"}><span class="where">${d.file ? esc(d.file) + (d.line > 0 ? ":" + d.line : "") : ""}</span><span class="sev">${esc(d.sev)}</span><span class="what">${esc(d.msg)}</span></button>`).join("") +
+    `<p class="sum">${built ? `=== Build ${built.ok ? "finished" : "failed"}: ${e} error(s), ${w} warning(s) ===` : "Nothing built yet. Press Build, Run or Debug."}</p>` +
+    (built && built.log ? `<details class="log"><summary>The compiler's own output</summary><pre>${esc(built.log)}</pre></details>` : "");
+  $("tab-build").textContent = "Build messages" + (e + w ? ` (${e + w})` : "");
+}
+$("build").addEventListener("click", (e) => {
+  const m = e.target.closest("[data-d]");
+  if (m && built) { const d = built.diags[+m.dataset.d]; goTo(d.file, d.line, true); }
+});
+function showBottom(which) {
+  for (const id of ["console", "build"]) {
+    $(id).hidden = id !== which;
+    $("tab-" + id).setAttribute("aria-selected", String(id === which));
+  }
+}
+$("tab-console").addEventListener("click", () => showBottom("console"));
+$("tab-build").addEventListener("click", () => showBottom("build"));
+
+// ---------- console ----------
+// finished lines live in one text node, the line the cursor is on in another: only that one is rewritten
+const doneNode = document.createTextNode(""), lineNode = document.createTextNode("");
+$("out").append(doneNode, lineNode);
+const term = new TermBuffer({
+  append(text) {
+    doneNode.appendData(text);
+    if (doneNode.length > 300000) doneNode.deleteData(0, doneNode.length - 200000);      // an endless printf must not eat the memory
+  },
+  line(text) { lineNode.data = text; $("out").scrollTop = $("out").scrollHeight; },
+  clear() { doneNode.data = ""; lineNode.data = ""; },
+});
+const print = (text) => { flushOutput(); term.write(text); };      // the page's own lines come after what the program printed so far
+function wantInput(on) {
+  const inp = $("in");
+  if (inp.disabled === !on) return;
+  inp.disabled = !on;
+  inp.placeholder = on ? "Type here and press Enter" : "No program is running";
+}
+$("in-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (phase !== "running" || !engine) return;
+  const v = $("in").value;
+  $("in").value = "";
+  engine.input(v + "\n");
+});
+$("in").addEventListener("keydown", (e) => {
+  if (!e.ctrlKey || phase !== "running" || !engine) return;
+  if (e.key === "z" || e.key === "d") { e.preventDefault(); engine.eof(); }       // Ctrl+Z (Windows) or Ctrl+D ends the input, as in a real console
+  else if (e.key === "c" && e.target.selectionStart === e.target.selectionEnd) { e.preventDefault(); engine.pause(); }      // Ctrl+C with nothing to copy
+});
+
+// ---------- running and debugging ----------
+async function start(mode) {
+  if (!(await build())) return;
+  outBuf = "";
+  term.clear();
+  showBottom("console");
+  prevVals = new Map(); curVals = new Map();
+  active = true; phase = "running"; waiting = false; stop = null;
+  if (mode === "continue" && !st.bps.length) print("(No breakpoints are set, so the program runs to the end. Click a line number to set one.)\n");
+  refresh();
+  // the engine says "running" itself once the program is; the first Debug of a visit first fetches gdb (a few seconds)
+  setState(mode === "run" ? "Starting the program…" : "Starting the debugger…", "run");
+  if (mode === "run") $("in").focus({ preventScroll: true });
+  await engine.start(mode, st.bps);
+}
+function endSession(text, kind) {
+  if (engine) engine.stop().catch(() => {});
+  active = false; phase = ""; waiting = false; stop = null; frames = []; frameSel = 0; vars = { args: [], locals: [] }; watchVals = [];
+  setState(text, kind);
+  refresh();
+}
+// what the engine reports about the running program
+function onState(s) {
+  if (!active) return;               // a late word from a session that was stopped
+  const hex = (n) => `0x${(n >>> 0).toString(16).toUpperCase()}`;
+  switch (s.state) {
+    case "running":
+      phase = "running"; waiting = !!s.waiting; stop = null;
+      setState(waiting ? "The program waits for input: type it in the console below" : "Running…", waiting ? "wait" : "run");
+      break;
+    case "paused":
+      phase = "paused";
+      stop = { file: s.file, line: s.line, crash: false };
+      frameSel = s.frame || 0;
+      prevVals = curVals;
+      setState(`Paused in ${s.fn}()` + (s.file ? `, ${s.file} line ${s.line}` : "") + pauseNote(s), "pause");
+      break;
+    case "exited":
+      print(`\nProcess returned ${s.code} (${hex(s.code)})\n`);
+      endSession(`Finished: the program returned ${s.code}`);
+      return;
+    case "error": {
+      const where = s.file ? ` (${s.file}, line ${s.line})` : "";
+      print(`\nProgram received signal ${s.signal || "?"}${s.msg ? ", " + s.msg : ""}.${where}\n`);
+      if (!s.debug) {
+        const at = s.file ? { file: s.file, line: s.line } : null;
+        endSession(`Crashed${at ? ` in ${at.file}, line ${at.line}` : ""}: ${s.msg || s.signal}. Press Debug to see the line and the variables there.`, "err");
+        if (at) goTo(at.file, at.line, true);
+        return;
+      }
+      phase = "error";
+      stop = { file: s.file, line: s.line, crash: true };
+      frameSel = s.frame || 0;
+      prevVals = curVals;
+      setState(`Crashed in ${s.fn}()` + (s.file ? `, ${s.file} line ${s.line}` : "") + `: ${s.msg || s.signal}`, "err");
+      break;
+    }
+  }
+  refresh();
+  if (stop) goTo(stop.file, stop.line);
+}
+// what else is worth knowing at this stop
+function pauseNote(s) {
+  if (s.note) return `. ${s.note}`;
+  if (s.reason === "pause") return " (paused)";
+  if (s.reason !== "breakpoint") return s.returned ? `. ${s.returned.fn}() returned ${s.returned.value}` : "";
+  return " (breakpoint)";
+}
+async function act(a) {
+  const always = a === "stop" || a === "bp" || a === "pause";      // these make sense while a start is still under way
+  if (working && !always) return;
+  const paused = live(), busy = active && phase === "running";
+  try {
+    switch (a) {
+      case "build": working = true; await build(); showBottom("build"); break;
+      case "run": working = true; await start("run"); break;
+      case "debug": if (paused) await engine.resume("continue"); else if (!busy) { working = true; await start("continue"); } break;
+      case "next": case "step": if (paused) await engine.resume(a); else if (!busy) { working = true; await start("step"); } break;
+      case "out": if (paused) await engine.resume("out"); break;
+      case "pause": if (busy && engine) await engine.pause(); break;
+      case "stop": if (active) { print("\n[stopped]\n"); endSession("Stopped"); } break;
+      case "bp": if ($("src") === document.activeElement) toggleBp(countLines($("src").value.slice(0, $("src").selectionStart))); break;
+    }
+  } catch (e) { fail(e); } finally { if (!always) working = false; }
+}
+function refresh() {
+  const busy = active && phase === "running";
+  const key = (a) => document.querySelector(`.key[data-act="${a}"]`);
+  key("debug").disabled = busy; key("next").disabled = busy; key("step").disabled = busy;
+  key("out").disabled = !(active && phase === "paused");
+  key("pause").disabled = !busy || !engine || engine.name !== "gcc";
+  key("stop").disabled = !active;
+  $("src").readOnly = active;
+  document.body.classList.toggle("locked", active);
+  wantInput(busy && !!engine && (engine.name !== "lite" || waiting));
+  if (busy && waiting) $("in").focus({ preventScroll: true });
+  renderTabs();
+  if (!live()) { frames = []; vars = { args: [], locals: [] }; watchVals = []; }
+  renderWatches(); renderStack(); placeMark();
+  if (live()) inspect();
+}
+// asks the engine for the call stack and the values at this stop; the answer is shown if nothing moved meanwhile
+async function inspect() {
+  const my = ++epoch, sel = frameSel;
+  try {
+    const [fr, v, ws] = await Promise.all([engine.stack(), engine.vars(sel), Promise.all(st.watches.map((w) => engine.watch(w, sel)))]);
+    if (my !== epoch || !live()) return;
+    frames = fr; vars = v; watchVals = ws;
+    renderWatches(); renderStack(); placeMark();
+  } catch (e) { if (my === epoch && live()) console.error(e); }      // the program moved on under the question: the next stop asks again
+}
+$("keys").addEventListener("click", (e) => { const b = e.target.closest("[data-act]"); if (b && !b.disabled) act(b.dataset.act); });
+const SHORTCUTS = { F8: "debug", "Shift+F8": "stop", F7: "next", "Shift+F7": "step", "Ctrl+F7": "out", F9: "run", "Ctrl+F9": "build", F5: "bp" };
+document.addEventListener("keydown", (e) => {
+  const a = SHORTCUTS[(e.ctrlKey ? "Ctrl+" : "") + (e.shiftKey ? "Shift+" : "") + e.key];
+  if (!a || e.altKey || e.metaKey || document.querySelector("dialog[open]")) return;
+  e.preventDefault();
+  const b = document.querySelector(`.key[data-act="${a}"]`);
+  if (!b || !b.disabled) act(a);
+});
+
+// ---------- watches ----------
+function renderWatches() {
+  const on = live();
+  let html = on ? "" : '<p class="hint">The variables show up here when the program is paused. Click a line number to set a breakpoint, then press Debug.</p>';
+  curVals = new Map();
+  const group = (title, nodes, none) => { html += `<div class="grp"><h3>${title}</h3>${nodes.length ? nodes.map((n) => row(n, title, 0)).join("") : `<p class="none">${none}</p>`}</div>`; };
+  if (on) {
+    group("Function arguments", vars.args, "This function has none.");
+    group("Locals", vars.locals, "No local variables here.");
+  }
+  group("Watches", st.watches.map((w, i) => Object.assign({}, on && watchVals[i] ? watchVals[i] : { value: "", kids: null, idle: true }, { name: w, rm: i })),
+    "Add your own in the box below: a variable, or an expression like t[i] or *p.");
+  $("tree").innerHTML = html;
+}
+function row(n, parent, depth) {
+  const path = parent + "/" + n.name, kids = n.kids || null;
+  const open = !!kids && (folded.has(path) ? folded.get(path) : kids.length <= 10);
+  const value = n.error != null ? n.error : n.value || (kids ? "{" + kids.slice(0, 8).map((k) => (n.st ? k.name + " = " : "") + (k.value || "…")).join(", ") + (kids.length > 8 ? ", …" : "") + "}" : "");
+  curVals.set(path, value);
+  const changed = !n.idle && n.error == null && prevVals.has(path) && prevVals.get(path) !== value;
+  let h = `<div class="row${changed ? " chg" : ""}${n.error != null ? " bad" : ""}" style="--d:${depth}">` +
+    (kids ? `<button class="tw" data-fold="${esc(path)}" aria-expanded="${open}" aria-label="${open ? "Hide" : "Show"} the parts of ${esc(n.name)}"></button>` : '<span class="tw"></span>') +
+    `<span class="n" title="${esc(n.type || "")}">${esc(n.name)}</span><span class="v"${why(value)}>${esc(open && !n.value ? "" : value)}</span>` +
+    (n.rm != null ? `<button class="x" data-rm="${n.rm}" aria-label="Remove the watch ${esc(n.name)}" title="Remove this watch">×</button>` : "") + "</div>";
+  if (open) h += kids.map((k) => row(k, path, depth + 1)).join("");
+  return h;
+}
+// a plain-words tooltip for the two messages a watch can show instead of a value
+function why(value) {
+  const t = /^No symbol/.test(value) ? "This name does not exist in the function that is shown now. It works again when the program is inside its function."
+    : /Cannot access memory/.test(value) ? "There is nothing to read here: the index or pointer in this expression is out of range, or holds garbage because it has no value yet." : "";
+  return t ? ` title="${t}"` : "";
+}
+$("tree").addEventListener("click", (e) => {
+  const f = e.target.closest("[data-fold]"), x = e.target.closest("[data-rm]");
+  if (f) { folded.set(f.dataset.fold, f.getAttribute("aria-expanded") !== "true"); renderWatches(); }
+  else if (x) { st.watches.splice(+x.dataset.rm, 1); watchVals.splice(+x.dataset.rm, 1); renderWatches(); save(); }
+});
+$("watch-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const v = $("watch-in").value.trim();
+  if (!v) return;
+  if (!st.watches.includes(v)) st.watches.push(v);
+  $("watch-in").value = "";
+  renderWatches(); save();
+  if (live()) inspect();
+});
+function renderStack() {
+  $("stack").innerHTML = frames.length
+    ? frames.map((f, i) => `<li><button class="fr${i === frameSel ? " on" : ""}" data-fr="${i}" title="Show the variables of this function"><b>${esc(f.fn)}</b>(${esc(f.args)})<span>${f.file ? `${esc(f.file)}, line ${f.line}` : "inside the C library"}</span></button></li>`).join("")
+    : '<li class="none">Shows which function called which, while the program is paused.</li>';
+}
+$("stack").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-fr]");
+  if (!b || !live()) return;
+  frameSel = +b.dataset.fr;
+  prevVals = new Map();          // another function's variables: nothing "changed"
+  renderStack();
+  if (frames[frameSel].file) goTo(frames[frameSel].file, frames[frameSel].line);
+  inspect();
+});
+
+// ---------- console height ----------
+function setBottom(px) {
+  const max = Math.max(90, window.innerHeight - 220);
+  st.bottom = Math.round(Math.min(Math.max(px, 90), max));
+  $("app").style.setProperty("--bottom", st.bottom + "px");
+  // a separator that takes the keyboard is a slider to a screen reader: it needs its value and range
+  for (const [k, v] of [["aria-valuenow", st.bottom], ["aria-valuemin", 90], ["aria-valuemax", max]]) $("split").setAttribute(k, v);
+}
+$("split").addEventListener("pointerdown", (e) => {
+  const split = $("split"), y0 = e.clientY, h0 = st.bottom;
+  split.setPointerCapture(e.pointerId);
+  const move = (ev) => setBottom(h0 + y0 - ev.clientY);
+  split.addEventListener("pointermove", move);
+  split.addEventListener("pointerup", () => { split.removeEventListener("pointermove", move); save(); }, { once: true });
+});
+$("split").addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+  e.preventDefault();
+  setBottom(st.bottom + (e.key === "ArrowUp" ? 24 : -24));
+  save();
+});
+
+// ---------- help and options ----------
+$("help-btn").addEventListener("click", () => $("help").showModal());
+$("engine").addEventListener("click", () => $("help").showModal());
+$("limits").textContent = LITE_LIMITS;
+$("opts-btn").addEventListener("click", () => { $("flags").value = st.flags; $("opts").showModal(); });
+$("flags-default").addEventListener("click", () => { $("flags").value = DEFAULT_FLAGS; });
+$("opts").addEventListener("close", () => {
+  if ($("opts").returnValue !== "save") return;
+  st.flags = $("flags").value.trim();
+  save();
+  setState("Compiler options saved. They are used from the next Build");
+});
+
+// "Keep everything for offline use": the service worker fetches the rest of the disk image and reports back
+$("offline-btn").addEventListener("click", async () => {
+  const say = (t) => { $("offline-say").textContent = t; };
+  try {
+    const sw = navigator.serviceWorker && navigator.serviceWorker.controller;
+    if (!sw) return say("This browser does not keep files for this page (a private window, or storage is switched off).");
+    $("offline-btn").disabled = true;
+    const { IMAGE } = await import("./build.js");
+    const size = +/\/(\d+)$/.exec((await fetch(IMAGE, { headers: { Range: "bytes=0-0" } })).headers.get("Content-Range") || "")?.[1];
+    await fetch(new URL("./cc-lite.js", import.meta.url)).catch(() => {});       // the fallback engine, for a browser that needs it
+    await new Promise((ok, bad) => {
+      const on = (e) => {
+        const m = e.data || {};
+        if (m.type !== "keep-all") return;
+        if (m.error) { navigator.serviceWorker.removeEventListener("message", on); bad(new Error(m.error)); }
+        else if (m.finished) { navigator.serviceWorker.removeEventListener("message", on); ok(); }
+        else say(`Downloading: ${Math.round(m.done / m.of * 100)} %`);
+      };
+      navigator.serviceWorker.addEventListener("message", on);
+      sw.postMessage({ type: "keep-all", path: IMAGE, size });
+    });
+    say("Done. This page now opens and works in this browser without internet.");
+  } catch (e) { say(`That did not work: ${e.message}. Try again with a working connection.`); $("offline-btn").disabled = false; }
+});
+
+// ---------- start ----------
+const probe = document.createElement("span");
+probe.textContent = "M".repeat(40);
+probe.style.cssText = "position:absolute;visibility:hidden;white-space:pre";
+$("hl").append(probe);
+charW = probe.getBoundingClientRect().width / 40 || 8;
+probe.remove();
+setBottom(st.bottom);
+loadEditor(); renderBuild(); refresh();
+setState("Ready. Press Run (F9), or click a line number and press Debug (F8)");
+boot();
