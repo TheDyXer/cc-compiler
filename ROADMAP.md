@@ -22,7 +22,7 @@ The stages can be done in any order, except that 4 builds on 3.
 
 | Stage | What | Size | Taken by |
 | --- | --- | --- | --- |
-| 1 | Font choice (current, or VS Code's default). Format button with clang-format | small | free |
+| 1 | Font choice (current, or VS Code's default). Format button with clang-format | small | TheDyXer, in progress since 2026-12-02 |
 | 2 | Windows: resize every panel and the line-number column; drag, split, stack and float panels (Dockview) | large | free |
 | 3 | Resources tab: memory per line (now and whole run), in a table and next to the code; what was freed, what was not, what no pointer reaches any more; values never set | large | free |
 | 4 | Memory tab (browse addresses). Pointers tab with arrows in the code | medium | free |
