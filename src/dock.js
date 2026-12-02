@@ -24,15 +24,19 @@ export function startDock(DV, root, shelf, saved, bottom, onChange) {
       const el = document.createElement("div"), node = nodes[name];
       if (!node) throw new Error(`no window called ${name}`);
       el.className = "part";
+      // the code stays in the page when it is moved or behind another window (renderer "always"): else its undo is gone
+      if (name === "editor") { el.append(node); return { element: el, init() {} }; }
       const park = () => { if (!el.isConnected && node.parentNode === el) shelf.append(node); };
-      return { element: el, init() {}, onShow() { el.append(node); }, onHide: park, dispose: park };
+      const at = new Map();      // the others are taken out of the page, which forgets how far they were scrolled
+      el.addEventListener("scroll", (e) => at.set(e.target, [e.target.scrollLeft, e.target.scrollTop]), true);
+      return { element: el, init() {}, onShow() { el.append(node); for (const [n, [x, y]] of at) n.scrollTo(x, y); }, onHide: park, dispose: park };
     },
   });
 
   function standard() {
     api.clear();
     const add = (id, position, more) => api.addPanel({ id, component: id, title: titles[id], position, ...more });
-    add("editor");
+    add("editor", undefined, { renderer: "always" });
     add("watches", { referencePanel: "editor", direction: "right" }, { initialWidth: Math.round(Math.min(380, Math.max(260, innerWidth * 0.27))) });
     add("stack", { referencePanel: "watches", direction: "below" }, { initialHeight: Math.round(root.clientHeight * 0.3) });
     add("console", { referencePanel: "editor", direction: "below" }, { initialHeight: bottom });
@@ -92,6 +96,7 @@ export function startDock(DV, root, shelf, saved, bottom, onChange) {
 
   return {
     open,
+    show: (id) => { if (!api.getPanel(id)?.api.isVisible) open(id); },      // in front, if another window hides it
     isOpen: (id) => !!api.getPanel(id),
     close: (id) => api.getPanel(id)?.api.close(),
     title: (id, text) => { titles[id] = text; api.getPanel(id)?.api.setTitle(text); },

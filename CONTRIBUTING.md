@@ -40,6 +40,8 @@ like; to suggest a better shared set-up, change `contributor-setup/`.
 | `src/engine-gcc.js`, `src/mi.js`, `src/vm.js` | The real gcc and gdb; the reader for gdb's machine interface; booting Linux |
 | `src/engine-lite.js`, `vendor/cc-lite.js` | The fallback interpreter (a built file, its source is not in this repository) |
 | `src/format.js` | The Format button: clang-format, held to changing white space only |
+| `src/dock.js` | The windows of a wide screen (Dockview) |
+| `src/heap.js` | What the heap tracker's log means (Resources); the tracker itself is in `src/engine-gcc.js` |
 | `src/term.js`, `src/sw.js`, `src/examples.js` | Console text, service worker, the example programs |
 | `src/doc.html`, `docs/*.md`, `src/licenses.html` | The site's other pages |
 | `image/` | Builds the disk image (Alpine + gcc + gdb). Only needed to change what is inside it |
@@ -103,6 +105,8 @@ like; to suggest a better shared set-up, change `contributor-setup/`.
   Windows (`PLATFORM` in `tests/engine-gcc.test.mjs`).
 - In gdb's Python do not `import json` and the like: each module is a file the visitor has to download. An
   `MICommand` can return a dict as it is.
+- A panel that Dockview hides or moves is taken out of the page: scroll positions and a text field's undo are gone. The
+  code window has the renderer "always" for that reason, the others put their scroll position back.
 - `gdb` starts in about 1.5 s, one step takes about 60 ms. Anything done at every step is multiplied by 1,000 in
   Visualize.
 - The Lite engine answers quick steps synchronously; long loops must yield to the page.

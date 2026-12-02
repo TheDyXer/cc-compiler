@@ -42,15 +42,20 @@ export function perLine(blocks) {
 }
 
 export const NO_LOST = { maybe: new Set(), since: new Map(), seen: new Map() };
-/** One reachability check at a stop `at` ({ file, line }): `unreached` = addresses of live blocks no pointer reaches.
+/** One reachability check at a stop `at` ({ file, line }): `unreached` = addresses of live blocks no pointer reaches,
+ *  null: not checked at this stop (then nobody knows since when a block that is new has had none).
  *  A block counts as "no pointer left" once two checks in a row say so: a value just returned by a function sits only
  *  in a register until the line stores it. Its `since` is the last stop where it still had a pointer (or its
- *  malloc line). Returns the next { maybe, since: Map(block id -> { file, line }), seen }; `prev` is not changed. */
+ *  malloc line). Returns the next { maybe, since: Map(block id -> { file, line } | null), seen }; `prev` is not changed. */
 export function checkLost(prev, state, unreached, at) {
   const next = { maybe: new Set(), since: new Map(prev.since), seen: new Map(prev.seen) };
+  if (!unreached) {
+    for (const id of state.live.values()) if (!next.seen.has(id)) next.seen.set(id, null);
+    return { ...next, maybe: prev.maybe };
+  }
   for (const [addr, id] of state.live) {
     if (unreached.has(addr)) {
-      if (prev.maybe.has(id) && !next.since.has(id)) { const w = prev.seen.get(id) || state.blocks[id]; next.since.set(id, { file: w.file, line: w.line }); }
+      if (prev.maybe.has(id) && !next.since.has(id)) { const w = prev.seen.has(id) ? prev.seen.get(id) : state.blocks[id]; next.since.set(id, w && { file: w.file, line: w.line }); }
       next.maybe.add(id);
     } else { next.seen.set(id, at); next.since.delete(id); }
   }

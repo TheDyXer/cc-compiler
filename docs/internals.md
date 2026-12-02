@@ -85,16 +85,18 @@ a mounted file can show its old text for up to a second, and gcc would compile t
 `gcc` gets its options as separate arguments, never through a shell:
 
 ```
-gcc -g -O0 -fdiagnostics-color=never  <your options>  -o /tmp/prog  <every .c file>  /tmp/.cc-stdout.o  @/tmp/.cc-wrap  -lm
+gcc -g -O0 -fdiagnostics-color=never  <your options>  -o /tmp/prog  <every .c file>  /tmp/.cc-stdout.o  -lm
 ```
 
 - **Your options come after the fixed ones**, so `-O2` or `-std=c23` in the Options dialog win.
-- **`/tmp/.cc-stdout.o`** is compiled once per boot (`SHIM_SOURCE` in `engine-gcc.js`). A constructor calls
+- **`/tmp/.cc-stdout.o`** is compiled once per boot from two lines of C: a constructor that calls
   `setvbuf(stdout, 0, _IONBF, 0)`. musl keeps a line without its newline in a buffer even on a terminal, so the
   prompt of `printf("Number: "); scanf(...)` would appear only after the answer. A Windows console shows it at
-  once, and so does this. The same object is the heap tracker (below).
-- **`@/tmp/.cc-wrap`** is a gcc response file with `-Wl,--wrap=malloc,--wrap=calloc,…`: ten calls go through the
-  tracker. Kept in a file so the command in the build log stays readable.
+  once, and so does this.
+- **With Track memory ticked** `/tmp/.cc-heap.o  @/tmp/.cc-wrap` stand before `-lm`: the heap tracker (below), compiled
+  the first time it is asked for. The second is a gcc response file with `-Wl,--wrap=malloc,--wrap=calloc,…`, so the
+  command in the build log stays readable. Off by default: a plain program stays only the visitor's code, and a step
+  of the debugger costs nothing more.
 - **The warm-up.** Creating the engine compiles that object and links an empty `main`. This reads `gcc`, `cc1`,
   `as`, `ld` and the C library from the image before the first Build. `gdb` is not touched: its files are fetched
   when it is first used.
@@ -102,7 +104,7 @@ gcc -g -O0 -fdiagnostics-color=never  <your options>  -o /tmp/prog  <every .c fi
 ### The heap tracker (Resources)
 
 The program's calls to `malloc`, `calloc`, `realloc`, `free`, `strdup`, `strndup`, `aligned_alloc`, `reallocarray`,
-`getline` and `asprintf` go to wrappers in `/tmp/.cc-stdout.o` (`ld --wrap`). Each wrapper calls the real function and
+`getline` and `asprintf` go to wrappers in `/tmp/.cc-heap.o` (`ld --wrap`). Each wrapper calls the real function and
 appends an event to `/tmp/.cc-heap`, a file the program maps with `MAP_SHARED`: the events survive a crash and can be
 read while the program is paused.
 
@@ -111,17 +113,23 @@ read while the program is paused.
   `size` bytes at `addr`, 2 `addr` given back), addr, size, and the return address of the call. The counter is
   atomic; after 200,000 events the rest is only counted. `realloc` is "given back" plus "a new block".
 - **Lines.** Programs are position-independent, so a call's line is `addr2line` of `pc - load address - 4` (the
-  call, not the instruction after it). After the program ended the engine reads the file once (`od` and `head`)
+  call, not the instruction after it; the load address is noted as 0 in a `-no-pie` program). After the program ended the engine reads the file once (`od` and `head`)
   and asks `addr2line` for every distinct address. While paused, gdb answers instead (below).
 - **A program's own `getline`** (K&R's, with other arguments) is called with its arguments untouched: the wrapper
-  compares `__real_getline` with the C library's `getline` from `dlsym`.
+  compares `__real_getline` with the C library's `getline` from `dlsym(RTLD_NEXT)`. Not `RTLD_DEFAULT`: the linker exports
+  a function of the program that a library has too, so that finds the program's own.
+- **A child process** (`fork`) stops noting: its `free` is of its own copy, not a second one.
 - **Paused: `-cc-heap FROM MAX`**, an MI command written in gdb's Python (`HEAP_PY_SOURCE`, sourced when gdb
   starts). It returns the events from FROM on with their lines (`gdb.find_pc_line`), the stack in use (from main's
   frame to the innermost one), and which live blocks no pointer reaches. The roots are only the variables in scope
-  in each frame up to `main` and the program's `.data` and `.bss`; heap blocks are searched word by word. Taking the
-  whole stack kept dead loop variables alive, and the whole writable page of `.data` is partly heap in musl. The
-  check is skipped above 2,000 live blocks while Visualize records. It imports nothing: each Python module is a file
-  the visitor would download.
+  in each frame up to `main`, the registers `x19` to `x28` of every frame but the innermost, and the program's `.data`
+  and `.bss`; from there the heap blocks are searched. The registers are where an unfinished expression keeps a call's
+  result while the next call runs (`mk(1, mk(2, 0, 0), mk(3, 0, 0))`); at a stop the innermost frame stands between two
+  statements, where what is left in them is old. Taking the whole stack kept dead loop variables alive, and the whole
+  writable page of `.data` is partly heap in musl. Memory is not looked at word by word: all block addresses share their
+  upper five bytes, and `bytes.find` looks for those. The check is skipped above 2,000 live blocks, and with several
+  threads (their stacks would be roots too); the tab then says so, and a block that lost its pointer meanwhile has no
+  "since". It imports nothing: each Python module is a file the visitor would download.
 - **The page** (`src/heap.js`) turns the events into blocks and lines, and says "no pointer left" only after two
   checks in a row: a block a function just returned is only in a register until the line stores it. A kept stop
   stores its number of events and its checks, so looking back needs nothing more.
@@ -270,7 +278,7 @@ pause()  stop()  input(text)  eof()  setBreakpoints(bps)
 stack()  -> [{ fn, args, file, line }]
 vars(i)  -> { args, locals }           i: index of the frame
 watch(text, i) -> node                 node: { name, type, value, kids } or { name, error }
-heap(max) -> { events, cut, lost, stack, rss } or null      the heap tracker (section 4); Lite: null
+heap() -> { events, cut, lost, stack, rss } or null      the heap tracker (section 4); without it, and in Lite: null
 unset(files, flags) -> diags or null   gcc's guesses about values never set; Lite: null
 on.output(text)   on.state({ state: "running" or "paused" or "exited" or "error", ... })
 ```

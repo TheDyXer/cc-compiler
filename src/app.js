@@ -50,7 +50,7 @@ let rec = 0;                     // steps Visualize may still keep; 0 = not reco
 let turn = 0;                    // when Visualize last let the page draw (performance.now())
 let bpsLater = false;            // breakpoints changed while Visualize recorded: they reach the debugger when it ends
 
-function fresh(files) { return { files: files.map((f) => ({ name: f.name, text: f.text })), cur: 0, bps: [], watches: [], flags: DEFAULT_FLAGS, bottom: Math.round(Math.min(210, Math.max(130, window.innerHeight * 0.27))), gut: 62, layout: null, memo: "now" }; }
+function fresh(files) { return { files: files.map((f) => ({ name: f.name, text: f.text })), cur: 0, bps: [], watches: [], flags: DEFAULT_FLAGS, bottom: Math.round(Math.min(210, Math.max(130, window.innerHeight * 0.27))), gut: 62, layout: null, memo: "now", track: false }; }
 function load() {
   for (const store of STORES) try {
     const s = JSON.parse(self[store].getItem(STORE));
@@ -65,6 +65,7 @@ function load() {
         gut: s.gut >= GUT[0] && s.gut <= GUT[1] ? s.gut | 0 : 62,
         layout: s.layout && typeof s.layout === "object" ? s.layout : null,      // dock.js checks the rest
         memo: ["", "now", "total"].includes(s.memo) ? s.memo : "now",
+        track: s.track === true,
       };
     }
   } catch (e) { /* nothing stored, or storage is switched off: start with the example */ }
@@ -178,7 +179,7 @@ $("tabs").addEventListener("keydown", (e) => {
 });
 
 function replaceProject(files) {
-  st = Object.assign(fresh(files), { watches: st.watches, bottom: st.bottom, flags: st.flags, gut: st.gut, layout: st.layout, memo: st.memo });
+  st = Object.assign(fresh(files), { watches: st.watches, bottom: st.bottom, flags: st.flags, gut: st.gut, layout: st.layout, memo: st.memo, track: st.track });
   built = null; marks = new Map();
   forget();
   renderTabs(); loadEditor(); renderBuild(); renderWatches(); save();
@@ -267,6 +268,7 @@ function reveal(line) {
 function goTo(name, line, select) {
   const i = st.files.findIndex((f) => f.name === name);
   if (i < 0 || !(line > 0)) return;
+  dock?.show("editor");
   if (i !== st.cur) { st.cur = i; renderTabs(); loadEditor(); }
   reveal(line);
   placeMark();
@@ -475,7 +477,7 @@ async function build() {
   const eng = await getEngine();
   if (!eng) return false;
   setState("Building…", "run");
-  built = await eng.build(st.files, st.flags);
+  built = await eng.build(st.files, st.flags, st.track);
   marks = new Map();
   for (const d of built.diags) {
     if (d.sev === "note" || !d.file || !(d.line > 0)) continue;
@@ -692,7 +694,7 @@ async function inspect() {
   const my = ++epoch, sel = frameSel;
   try {
     // the heap log once per stop: a second check at the same stop would count as the next one
-    const [fr, v, ws, hp] = await Promise.all([engine.stack(), engine.vars(sel), Promise.all(st.watches.map((w) => engine.watch(w, sel))), newStop ? engine.heap(rec ? 2000 : 0).catch(() => null) : null]);
+    const [fr, v, ws, hp] = await Promise.all([engine.stack(), engine.vars(sel), Promise.all(st.watches.map((w) => engine.watch(w, sel))), newStop ? engine.heap().catch(() => null) : null]);
     if (my !== epoch || !live() || looking()) return;          // never over a past stop that is on screen
     frames = fr; vars = v; watchVals = ws;
     if (hp) takeHeap(hp);
@@ -780,7 +782,7 @@ $("stack").addEventListener("click", (e) => {
 // ---------- resources: what the program got with malloc and gave back (engine.heap(), heap.js) ----------
 let heap = null;                 // this run's log from the engine: { events, cut, lost, stack, rss }; null: none yet
 let lost = NO_LOST;              // the "no pointer left" checks of this run so far
-let heapAt = null;               // the moment on screen: { n: events by then, lost, stack }; null: all that is known
+let heapAt = null;               // the moment on screen: { n: events by then, since, checked, stack }; null: all that is known
 let heapRun = 0;                 // counts runs, so a log that comes late for an older one is dropped
 let unset = null, unsetFor = "", unsetBusy = false;      // gcc's guesses about values never set, and the code they are for
 const resShown = () => $("res").offsetParent !== null;
@@ -790,8 +792,8 @@ function dropHeap() { heapRun++; heap = null; lost = NO_LOST; heapAt = null; ren
 // a new stop: the log as far as the program got, and the check for blocks no pointer reaches
 function takeHeap(h) {
   heap = h;
-  if (h.lost) lost = checkLost(lost, heapState(h.events), new Set(h.lost), stop);
-  heapAt = { n: h.events.length, lost, stack: h.stack };
+  lost = checkLost(lost, heapState(h.events), h.lost && new Set(h.lost), stop);
+  heapAt = { n: h.events.length, since: lost.since, checked: !!h.lost, stack: h.stack };
   renderRes();
 }
 // the program ended: all of the log (the end may have added to it), the checks so far stay
@@ -806,14 +808,15 @@ function renderRes() {
   if (!resShown()) return;       // drawn when it shows (see the observer below)
   if (engine && engine.name === "lite") { $("res-body").innerHTML = `<p class="hint">The memory tools need the real GCC compiler: the Lite interpreter has no malloc.</p>`; return; }
   let h = "";
-  if (!heap) h += `<p class="hint">Run or debug the program. This tab then shows what it got with malloc (calloc, realloc, strdup…) and gave back with free, line by line.</p>`;
+  if (!heap) h += `<p class="hint">${st.track ? "Run or debug the program." : "Tick Track memory, then run or debug the program."} This tab then shows what it got with malloc (calloc, realloc, strdup…) and gave back with free, line by line.</p>`;
   else {
     const n = heapAt ? heapAt.n : heap.events.length, s = heapState(heap.events, n), all = n === heap.events.length ? s : heapState(heap.events);
-    const ls = heapAt ? heapAt.lost : lost, ended = !active && !heapAt;
+    const since = heapAt ? heapAt.since : lost.since, ended = !active && !heapAt;
     const num = (t, v) => `<div><dt>${t}</dt><dd>${v}</dd></div>`, plural = (k, w) => `${k} ${w}${k === 1 ? "" : "s"}`;
     h += `<dl class="nums">${num("In use now", `${bytes(s.now)} in ${plural(s.live.size, "block")}`)}${num("Most at once", bytes(all.peak))}${num("Total", `${bytes(all.total)} in ${plural(all.blocks.length, "call")}`)}` +
       (heapAt && heapAt.stack != null ? num("Stack in use", bytes(heapAt.stack)) : "") + (ended && heap.rss ? num("Whole program, most at once", bytes(heap.rss * 1024)) : "") + "</dl>";
     if (heap.cut) h += `<p class="hint">The program made more than 200,000 of these calls: only the first 200,000 are counted.</p>`;
+    if (heapAt && !heapAt.checked && s.live.size) h += `<p class="hint">Not checked here: which blocks no pointer reaches. That is left out above 2,000 blocks in use, and with several threads.</p>`;
     if (!all.blocks.length) h += `<p class="hint">This program got no memory with malloc.</p>`;
     else {
       const nowAt = perLine(s.blocks), rows = [...perLine(all.blocks).values()].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
@@ -822,7 +825,7 @@ function renderRes() {
       // the blocks, the ones to look at first: freed twice, no pointer left, not freed; then what was freed
       const word = (b) => b.twice ? [0, "bad", `freed twice: ${where(b.freed)} and ${where(b.twice)}`]
         : b.freed ? [3, "", `freed, ${where(b.freed)}`]
-        : ls.since.has(b.id) ? [1, "bad", `not freed: no pointer left, since ${where(ls.since.get(b.id))}`]
+        : since.has(b.id) ? [1, "bad", "not freed: no pointer left" + (since.get(b.id) ? `, since ${where(since.get(b.id))}` : "")]
         : [2, ended ? "bad" : "", ended ? "not freed" : "in use"];
       const list = s.blocks.map((b) => [b, word(b)]).sort((a, b) => a[1][0] - b[1][0] || a[0].id - b[0].id), MAX = 300;
       h += `<h2>Blocks</h2><table class="rt"><thead><tr><th>Size</th><th>From</th><th>What became of it</th></tr></thead><tbody>` +
@@ -853,9 +856,11 @@ async function checkUnset() {
 
 // "now" or "total" at the end of the code lines that got memory
 $("memo-at").addEventListener("change", (e) => { st.memo = e.target.value; save(); renderMemo(); });
+$("track").addEventListener("change", (e) => { st.track = e.target.checked; save(); renderRes(); });
 function renderMemo() {
   const box = $("memo");
   for (const r of document.querySelectorAll('#memo-at input')) r.checked = r.value === st.memo;
+  $("track").checked = st.track;
   if (!heap || !st.memo) { box.textContent = ""; return; }
   const name = file().name, lines = file().text.split("\n");
   const rows = perLine(heapState(heap.events, st.memo === "now" && heapAt ? heapAt.n : heap.events.length).blocks);
@@ -1002,10 +1007,12 @@ async function windows() {
     if (wide.matches && !dock) {
       if (!self["dockview-core"]) await loadScript(new URL("./dockview-core.min.js", import.meta.url).href);
       if (!wide.matches || dock) return;          // the window changed size meanwhile
+      const typing = document.activeElement;
       document.body.classList.add("docked");      // first: Dockview measures its box
       dock = startDock(self["dockview-core"], $("dock"), $("shelf"), st.layout, st.bottom, (l) => { st.layout = l; save(); });
       showBottom(bottomOn);
       dock.title("build", $("tab-build").textContent);
+      requestAnimationFrame(() => typing.focus({ preventScroll: true }));      // on a slow line somebody may be at it already; Dockview shows the code a frame later
     } else if (!wide.matches && dock) {
       dock.end();
       dock = null;

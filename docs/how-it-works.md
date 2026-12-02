@@ -73,7 +73,7 @@ Only files that changed since the last Build are written again, and files you de
 **gcc runs.** For a project with `main.c` and `week.c` the command is:
 
 ```
-gcc -g -O0 -fdiagnostics-color=never -Wall -std=gnu17 -fpermissive -fsigned-char -o /tmp/prog main.c week.c /tmp/.cc-stdout.o @/tmp/.cc-wrap -lm
+gcc -g -O0 -fdiagnostics-color=never -Wall -std=gnu17 -fpermissive -fsigned-char -o /tmp/prog main.c week.c /tmp/.cc-stdout.o -lm
 ```
 
 | Part | Why it is there |
@@ -82,9 +82,12 @@ gcc -g -O0 -fdiagnostics-color=never -Wall -std=gnu17 -fpermissive -fsigned-char
 | `-Wall` | The usual warnings: unused variables, missing returns and the like |
 | `-std=gnu17 -fpermissive -fsigned-char` | Make GCC 15 accept what the older GCC of a school PC accepts (see [below](#why-a-few-answers-differ-from-codeblocks-on-windows)) |
 | `main.c week.c` | Every `.c` file of the project. A `.h` file is used where an `#include` names it |
-| `/tmp/.cc-stdout.o` | A little C of this site's own: it switches off output buffering, so a prompt shows before `scanf` waits, and it notes every `malloc` and `free` for the Resources tab |
-| `@/tmp/.cc-wrap` | A file with the linker options that send `malloc`, `free` and their relatives through that note-taker, so this line stays short |
+| `/tmp/.cc-stdout.o` | Two lines of C that switch off output buffering, so a prompt shows before `scanf` waits |
 | `-lm` | The math library, so `sqrt` and `pow` work without an extra option |
+
+While **Track memory** is ticked in Resources, two more parts stand before `-lm`: `/tmp/.cc-heap.o`, a little C of this
+site's own that notes every `malloc` and `free`, and `@/tmp/.cc-wrap`, a file with the linker options that send those
+calls through it. Untick it and the program has nothing of that in it.
 
 The four options from `-Wall` to `-fsigned-char` are the defaults of the Options dialog. You can change them there.
 

@@ -620,6 +620,39 @@ async function windows() {
     await page.run(`T.click("#wins-btn"); T.click("#wins-reset")`);
     assert.equal(await page.run(`!!document.getElementById("stack").closest(".dv-resize-container")`), false);
 
+    // another window on top of the code: a build message and a breakpoint bring the code back in front
+    const codeShown = (want) => page.wait(`document.getElementById("src").checkVisibility({ visibilityProperty: true }) === ${want}`, 2000);      // Dockview moves it one frame later
+    const toFront = (id) => page.run(`document.querySelector('.dv-tab[data-tab-panel-id="${id}"]').dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }))`);
+    await drag('.dv-tab[data-tab-panel-id="watches"]', "#src");
+    assert.equal(await groups(), "console+build+res | editor+watches | stack");
+    await codeShown(false);
+    await page.run(`document.querySelector("#build [data-d]").click()`);
+    await codeShown(true);
+    await page.run(`T.setCode("#include <stdio.h>\\nint main(void)\\n{\\n    for (int i = 0; i < 200; i++)\\n        printf(\\"%d\\\\n\\", i);\\n    return 0;\\n}\\n"); T.bp(6)`);
+    await toFront("watches");
+    await codeShown(false);
+    await page.run(`T.key("F8")`);
+    await page.wait(`/^Paused/.test(T.state())`, 15000);
+    await codeShown(true);
+    await page.run(`T.key("F8")`);
+    await page.wait(`/^Finished/.test(T.state())`, 15000);
+
+    // a window keeps its place while another one is in front, and the code its undo when it is moved
+    const top = () => page.run(`document.getElementById("out").scrollTop`);
+    const t0 = await top();
+    await toFront("build");
+    await page.wait(`document.getElementById("out").offsetParent === null`, 2000);
+    await toFront("console");
+    await page.wait(`document.getElementById("out").offsetParent !== null`, 2000);
+    assert.ok(t0 > 1000 && (await top()) === t0, `the console stays where it was: ${t0} -> ${await top()}`);
+    await page.run(`document.getElementById("src").focus(); document.getElementById("src").setSelectionRange(5, 5)`);
+    await page.send("Input.insertText", { text: "QQQ" });
+    await drag('.dv-tab[data-tab-panel-id="editor"]', "#stack");
+    assert.doesNotMatch(await groups(), /editor\+watches/, "the code is somewhere else now");
+    await page.run(`document.getElementById("src").focus(); document.execCommand("undo")`);
+    assert.equal(await page.run(`document.getElementById("src").value.includes("QQQ")`), false, "undo still works");
+    await page.run(`T.click("#wins-btn"); T.click("#wins-reset")`);
+
     // the width of the line numbers
     const n0 = await width("#gut");
     await page.run(`document.getElementById("gut-grip").focus()`);
@@ -640,6 +673,17 @@ async function windows() {
     assert.match(await page.run("T.out()"), /^narrow\n/, "the console kept its text");
     const bad = page.logs.filter((l) => /^(EXCEPTION|error)/.test(l) && !/favicon|\/u\/m\.js/.test(l));
     assert.deepEqual(bad, []);
+
+    // a slow line: the windows come while somebody is already typing
+    await page.send("Network.enable");
+    await page.send("Network.setCacheDisabled", { cacheDisabled: true });
+    await page.send("Network.setBypassServiceWorker", { bypass: true });
+    await page.send("Network.emulateNetworkConditions", { offline: false, latency: 20, downloadThroughput: 150000, uploadThroughput: 150000 });
+    await page.send("Page.reload");
+    await page.wait(`!document.body.classList.contains("docked") && document.getElementById("src").value.length > 10`, 30000);
+    await page.run(`document.getElementById("src").focus(); document.getElementById("src").setSelectionRange(20, 20)`);
+    await page.wait(`document.body.classList.contains("docked") && document.querySelectorAll("#dock .dv-tab").length === 6`, 30000);
+    assert.equal(await page.run(`document.activeElement.id + "@" + document.getElementById("src").selectionStart`), "src@20", "still typing in the same place");
     log("OK");
     return true;
   } catch (e) {
@@ -667,9 +711,17 @@ async function resources() {
     await page.run(HELPERS);
     await page.wait(`T.chip().startsWith("gcc|")`, 90000);
     await page.run(`T.setCode(${JSON.stringify(SRC)}); document.querySelector('.dv-tab[data-tab-panel-id="res"]').dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }))`);
+    await page.wait(`/Tick Track memory/.test(document.getElementById("res-body").innerText)`, 5000);
+    await page.run(`T.key("F9")`);
+    await state("/^Finished/");
+    assert.doesNotMatch(await page.run(`document.getElementById("build").textContent`), /cc-heap/, "nothing is added to the program until it is asked for");
+    await showRes();
+    await page.run(`T.click("#track")`);
     await page.wait(`/Run or debug the program/.test(document.getElementById("res-body").innerText)`, 5000);
     await page.run(`T.key("F9")`);
+    await state("/^(Building|Running)/");
     log(await state("/^Finished/"));
+    assert.match(await page.run(`document.getElementById("build").textContent`), /cc-heap/);
     await showRes();
     await page.wait(`/In use now\\s+37 B in 3 blocks/.test(document.getElementById("res-body").innerText)`, 10000);
     let r = await res();
@@ -702,6 +754,14 @@ async function resources() {
     await page.run(`document.querySelector('#res-body .jump[data-l="12"]').click()`);
     assert.equal(await page.run(`(() => { const t = document.getElementById("src"); return t.value.slice(t.selectionStart, t.selectionEnd).trim(); })()`), `char *s = strdup("left");`);
     await page.run(`T.key("F8", { shiftKey: true })`);
+    // remembered; and off again
+    await page.wait(`JSON.parse(localStorage.getItem("cc.v1")).track === true`, 3000);
+    await showRes();
+    await page.run(`T.click("#track"); T.key("F9")`);
+    await state("/^(Building|Running)/");
+    await state("/^Finished/");
+    assert.doesNotMatch(await page.run(`document.getElementById("build").textContent`), /cc-heap/);
+    assert.equal(await page.run(`document.getElementById("memo").textContent`), "", "no numbers of an older run at the code lines");
     const bad = page.logs.filter((l) => /^(EXCEPTION|error)/.test(l) && !/favicon|\/u\/m\.js/.test(l));
     assert.deepEqual(bad, []);
   } catch (e) {

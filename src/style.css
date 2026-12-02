@@ -247,7 +247,7 @@ body[data-engine="lite"] #gcc-opts, body[data-engine="lite"] #flags-default, bod
 #dock { display: none; }
 body.docked #app { display: flex; }
 body.docked #app > :not(#dock) { display: none; }
-body.docked #dock { display: block; flex: 1; min-width: 0; }
+body.docked #dock { display: block; flex: 1; min-width: 0; overflow: clip; }      /* in a background tab Dockview has not placed the code yet: it must not stretch the page */
 .part { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
 .part > * { flex: 1; min-height: 0; }
 body.docked .panel h2 { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }      /* the tab shows it; screen readers keep the heading */
@@ -282,6 +282,7 @@ body.docked #console { background: var(--con-bg); }
   --dv-floating-border: 1px solid var(--edge);
   --dv-floating-box-shadow: 0 12px 40px rgba(24, 34, 46, .28);
   --dv-scrollbar-background-color: var(--edge);
+  color-scheme: inherit;      /* else the scroll bars stay light in the dark */
   font-family: var(--ui);
 }
 #dock .dv-tab { font-weight: 600; }
@@ -298,7 +299,8 @@ body.docked #console { background: var(--con-bg); }
 /* ---------- resources: what the program got with malloc ---------- */
 .res { flex: 1; min-height: 0; overflow: auto; background: var(--sheet); font: 12.5px/1.5 var(--ui); }
 body.docked #res { overflow: auto; }
-.seg { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 4px 14px; margin: 0; padding: 6px 12px; border: 0; border-bottom: 1px solid var(--rule); background: var(--paper); }
+.seg { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; gap: 4px 28px; padding: 6px 12px; border-bottom: 1px solid var(--rule); background: var(--paper); }
+.seg fieldset { display: flex; align-items: center; gap: 4px 14px; margin: 0; padding: 0; border: 0; }
 .seg legend { float: left; margin-right: 4px; padding: 0; color: var(--muted); font-size: 12px; }
 .seg label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
 .nums { display: flex; flex-wrap: wrap; gap: 6px 26px; margin: 0; padding: 10px 12px; }

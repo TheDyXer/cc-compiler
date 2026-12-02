@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { createKernel } from "unkernel";
 import { GccEngine, PROJECT, parseDiagnostics } from "../src/engine-gcc.js";
 import { EXAMPLES } from "../src/examples.js";
-import { heapState, perLine } from "../src/heap.js";
+import { heapState, perLine, checkLost, NO_LOST } from "../src/heap.js";
 
 const here = fileURLToPath(new URL("./", import.meta.url));
 const image = here + "../out/cc.erofs";
@@ -276,7 +276,7 @@ const HEAP_PROJECT = [
 
 test("heap: after a run, every block with its line, what was given back and what twice; the crash does not lose the log", async () => {
   reset();
-  const b = await eng.build(HEAP_PROJECT);
+  const b = await eng.build(HEAP_PROJECT, undefined, true);
   assert.equal(b.ok, true, b.log);
   assert.match(b.log, / @\/tmp\/\.cc-wrap -lm\n/, "the tracker's linker options stay out of the way in the log");
   assert.equal(await eng.heap(), null, "nothing has run yet");
@@ -296,7 +296,7 @@ test("heap: after a run, every block with its line, what was given back and what
 
 test("heap: paused, the blocks no pointer reaches are found; locals of every frame up to main count", async () => {
   reset();
-  assert.equal((await eng.build(HEAP_PROJECT)).ok, true);
+  assert.equal((await eng.build(HEAP_PROJECT, undefined, true)).ok, true);
   await eng.start("continue", [{ file: "main.c", line: 21 }, { file: "main.c", line: 9 }]);
   let s = await next(["paused", "error", "exited"]);
   assert.deepEqual([s.state, s.line], ["paused", 21]);
@@ -313,18 +313,116 @@ test("heap: paused, the blocks no pointer reaches are found; locals of every fra
   assert.equal(heapState(h.events).live.size, 9, "3 nodes, the array, the string, 4 blocks of depth()");
   assert.equal(h.lost.length, 1, "p of every depth() frame up the stack keeps its block");
   assert.ok(h.stack > stack0, "four calls deeper, more stack");
-  assert.equal((await eng.heap(5)).lost, null, "above the limit the check is skipped");
   await eng.stop();
 });
 
 test("heap: a process peak after a normal end; a program without malloc has an empty log", async () => {
   reset();
-  assert.equal((await eng.build([{ name: "main.c", text: "#include <stdio.h>\nint main(void)\n{\n    printf(\"hi\\n\");\n    return 0;\n}\n" }])).ok, true);
+  assert.equal((await eng.build([{ name: "main.c", text: "#include <stdio.h>\nint main(void)\n{\n    printf(\"hi\\n\");\n    return 0;\n}\n" }], undefined, true)).ok, true);
   await eng.start("run");
   assert.deepEqual(await next(["exited", "error"]), { state: "exited", code: 0 });
   const h = await eng.heap();
   assert.deepEqual(h.events, []);
   assert.ok(h.rss > 100, `peak in KB: ${h.rss}`);
+});
+
+// One program through the tracker: what it printed, how it ended, and its log
+async function tracked(files, flags, input) {
+  reset();
+  const b = await eng.build(typeof files === "string" ? [{ name: "main.c", text: files }] : files, flags, true);
+  assert.equal(b.ok, true, b.log);
+  await eng.start("run");
+  if (input) await eng.input(input);
+  return { end: await next(["exited", "error"]), heap: await eng.heap() };
+}
+
+test("a Build without memory tracking adds nothing to the program, and has no log", async () => {
+  reset();
+  const b = await eng.build(HEAP_PROJECT);
+  assert.equal(b.ok, true, b.log);
+  assert.match(b.log, / main\.c \/tmp\/\.cc-stdout\.o -lm\n/);
+  assert.equal((await vm.exec("sh", ["-c", "nm /tmp/prog | grep -c __wrap_"])).stdout.trim(), "0");
+  await eng.start("run");
+  await next(["exited", "error"]);
+  assert.equal(await eng.heap(), null);
+  await eng.start("continue", [{ file: "main.c", line: 21 }]);
+  await next(["paused"]);
+  assert.equal(await eng.heap(), null, "nothing is asked of gdb at a stop");
+  await eng.stop();
+});
+
+test("heap: a program's own getline (K&R's) in another file gets its own arguments", async () => {
+  const r = await tracked([
+    { name: "main.c", text: '#include <stdio.h>\nint getline(char s[], int lim);\nint main(void)\n{\n    char line[100];\n    int n = getline(line, 100);\n    printf("%d [%s]\\n", n, line);\n    return 0;\n}\n' },
+    { name: "gl.c", text: "#include <stdio.h>\nint getline(char s[], int lim)\n{\n    int c, i;\n    for (i = 0; i < lim - 1 && (c = getchar()) != EOF && c != '\\n'; ++i) s[i] = c;\n    s[i] = 0;\n    return i;\n}\n" },
+  ], "-Wall -std=c99", "hello\n");
+  assert.deepEqual(r.end, { state: "exited", code: 0 });
+  assert.match(text(), /5 \[hello\]/);
+});
+
+test("heap: the C library's getline, a child process, and -no-pie", async () => {
+  let r = await tracked("#include <stdio.h>\n#include <stdlib.h>\nint main(void)\n{\n    char *l = NULL;\n    size_t n = 0;\n    getline(&l, &n, stdin);\n    free(l);\n    return 0;\n}\n", undefined, "hello\n");
+  assert.deepEqual(r.heap.events.map((e) => [e.op, e.line]), [[1, 7], [2, 8]]);
+  r = await tracked("#include <stdlib.h>\n#include <unistd.h>\n#include <sys/wait.h>\nint main(void)\n{\n    int *a = malloc(40);\n    if (fork() == 0) {\n        free(a);\n        exit(0);\n    }\n    wait(NULL);\n    free(a);\n    return 0;\n}\n");
+  assert.deepEqual(heapState(r.heap.events).blocks.map((b) => [b.freed.line, b.twice]), [[12, null]], "the child's free is not the program's second one");
+  r = await tracked("#include <stdlib.h>\nint main(void)\n{\n    return malloc(40) == 0;\n}\n", "-no-pie");
+  assert.deepEqual(r.heap.events.map((e) => [e.file, e.line]), [["main.c", 4]]);
+});
+
+// every stop of a program, with the page's own rule (two checks in a row): the lines that ever say "no pointer left"
+async function everLost(src, at, mode, stops) {
+  reset();
+  assert.equal((await eng.build([{ name: "main.c", text: src }], undefined, true)).ok, true);
+  await eng.start("continue", [{ file: "main.c", line: at }]);
+  const said = [];
+  let s = await next(["paused", "exited", "error"]), l = NO_LOST;
+  for (let k = 0; k < stops && s.state === "paused"; k++) {
+    const h = await eng.heap(), st = heapState(h.events);
+    if (h.lost) l = checkLost(l, st, new Set(h.lost), s);
+    for (const id of l.since.keys()) said.push(`${st.blocks[id].line} at ${s.line}`);
+    eng.resume(mode);
+    s = await next(["paused", "exited", "error"]);
+  }
+  await eng.stop();
+  return said;
+}
+
+test("heap: a block waiting in an unfinished expression is not called unreachable; with several threads nothing is", async () => {
+  const tree = "#include <stdio.h>\n#include <stdlib.h>\nstruct t { int v; struct t *l, *r; };\nstruct t *mk(int v, struct t *l, struct t *r)\n{\n    struct t *n = malloc(sizeof *n);\n    n->v = v;\n    n->l = l;\n    n->r = r;\n    return n;\n}\nint main(void)\n{\n    struct t *root = mk(1, mk(2, NULL, NULL), mk(3, mk(4, NULL, NULL), NULL));\n    printf(\"%d\\n\", root->v);\n    root = NULL;\n    printf(\"a\\n\");\n    printf(\"b\\n\");\n    return 0;\n}\n";
+  const said = await everLost(tree, 14, "step", 40);
+  assert.deepEqual([...new Set(said)], ["6 at 18", "6 at 19", "6 at 20"], "only after root = NULL, at the second check");
+  assert.equal(said.length, 12, "and then all four nodes");
+  assert.deepEqual(await everLost("#include <stdlib.h>\n#include <pthread.h>\nvoid *w(void *x)\n{\n    int a = 1;\n    a = 2;\n    a = 3;\n    a = 4;\n    return x;\n}\nint main(void)\n{\n    int *p = malloc(40);\n    pthread_t t;\n    pthread_create(&t, NULL, w, NULL);\n    pthread_join(t, NULL);\n    p[0] = 1;\n    return p[0];\n}\n", 5, "next", 4), []);
+});
+
+test("heap: a pointer into the middle of a block reaches it; paused in main, another thread's blocks are left alone", async () => {
+  const lostAt = async (src, line) => {
+    reset();
+    assert.equal((await eng.build([{ name: "main.c", text: src }], undefined, true)).ok, true);
+    await eng.start("continue", [{ file: "main.c", line }]);
+    assert.equal((await next(["paused", "exited", "error"])).state, "paused");
+    const h = await eng.heap();
+    await eng.stop();
+    return h.lost && h.lost.length;
+  };
+  assert.equal(await lostAt("#include <stdlib.h>\nint main(void)\n{\n    int *a = malloc(40), *b = malloc(8);\n    int *mid = a + 5;\n    a = NULL;\n    b = NULL;\n    return mid == 0;\n}\n", 8), 1, "only b");
+  assert.equal(await lostAt("#include <stdlib.h>\n#include <unistd.h>\n#include <pthread.h>\nvolatile int ready, stop;\nvoid *w(void *x)\n{\n    int *q = malloc(8);\n    ready = 1;\n    while (!stop) usleep(1000);\n    free(q);\n    return x;\n}\nint main(void)\n{\n    pthread_t t;\n    pthread_create(&t, NULL, w, NULL);\n    while (!ready) usleep(1000);\n    stop = 1;\n    pthread_join(t, NULL);\n    return 0;\n}\n", 18), null);
+});
+
+test("heap: big memory stays out of the way of stepping", async () => {
+  // what one check costs with 2,000 blocks, with a global of 4 MB, and that above the limit there is none
+  const list = (n) => `#include <stdlib.h>\nint grid[1000][1000];\nstruct node { int v; struct node *next; };\nint main(void)\n{\n    struct node *h = NULL;\n    for (int i = 0; i < 1000000; i++) grid[i / 1000][i % 1000] = i;\n    for (int i = 0; i < ${n}; i++) { struct node *k = malloc(sizeof *k); k->v = i; k->next = h; h = k; }\n    h = h->next;\n    return h->v;\n}\n`;
+  for (const [n, want] of [[1500, 0], [2500, null]]) {
+    reset();
+    assert.equal((await eng.build([{ name: "main.c", text: list(n) }], undefined, true)).ok, true);
+    await eng.start("continue", [{ file: "main.c", line: 9 }]);
+    await next(["paused"]);
+    await eng.heap();                      // the first one reads the whole log
+    const t = performance.now(), h = await eng.heap(), ms = performance.now() - t;
+    assert.equal(h.lost && h.lost.length, want);
+    assert.ok(ms < 400, `${n} blocks and 4 MB of globals: ${Math.round(ms)} ms a stop`);
+    await eng.stop();
+  }
 });
 
 test("unset: gcc's guesses about values used before they are set, with their lines", async () => {

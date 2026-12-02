@@ -57,6 +57,16 @@ test("no pointer left: only after two checks in a row, since the last stop that 
   assert.equal(r.since.size, 0);
 });
 
+test("no pointer left: after stops without a check the place is not known, so none is named", () => {
+  const ev = [got(0x100, 40, 3), got(0x200, 8, 8)], s = heapState(ev);
+  let l = checkLost(NO_LOST, s, null, at("main.c", 4));                      // not checked here
+  l = checkLost(l, s, new Set([0x100]), at("main.c", 5));
+  l = checkLost(l, s, new Set([0x100]), at("main.c", 6));
+  assert.deepEqual([...l.since], [[0, null]]);
+  l = checkLost(l, s, null, at("main.c", 7));
+  assert.deepEqual([...l.since], [[0, null]], "a stop without a check changes nothing that was found");
+});
+
 test("bytes reads well", () => {
   assert.deepEqual([bytes(0), bytes(1023), bytes(1536), bytes(3 * 1048576)], ["0 B", "1023 B", "1.5 KB", "3.0 MB"]);
 });

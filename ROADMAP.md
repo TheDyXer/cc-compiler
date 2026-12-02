@@ -1,6 +1,6 @@
 # Roadmap
 
-Last change: 2026-12-02. How to work on it: [CONTRIBUTING.md](CONTRIBUTING.md). To take something, open a draft pull request that
+Last change: 2026-12-03. How to work on it: [CONTRIBUTING.md](CONTRIBUTING.md). To take something, open a draft pull request that
 names it; until then it is free.
 
 ## Done
@@ -16,32 +16,35 @@ names it; until then it is free.
 | 2026-12-02 | Stage 1: Format button (clang-format, Shift+Alt+F, four styles) and font choice, both remembered in the browser |
 | 2026-12-02 | Small bugs: comments over several lines, watches and F5 while looking back, the Input line in Visualize, Enter in the options, two open tabs, a top bar that does not move |
 | 2026-12-02 | Set-up for contributors: this file, `CONTRIBUTING.md`, `npm run get-image`, `npm run agent-setup` |
+| 2026-12-03 | Stage 2, windows: drag, stack, split, float and resize every panel, and the line-number column; the layout is remembered (by oOXenonTitareOo) |
+| 2026-12-03 | Stage 3, Resources: memory per line and per block, freed or not, no pointer left, values never set; Track memory switches it on (by oOXenonTitareOo) |
 
 ## Next
 
 The plan with all measurements, task lists and probes: [docs/plans/memory-windows-format.md](docs/plans/memory-windows-format.md).
-The stages can be done in any order, except that 4 builds on 3.
+The stages can be done in any order.
 
 | Stage | What | Size | Taken by |
 | --- | --- | --- | --- |
-| 2 | Windows: resize every panel and the line-number column; drag, split, stack and float panels (Dockview); panels in separate browser windows | large | free |
-| 3 | Resources tab: memory per line (now and whole run), in a table and next to the code; what was freed, what was not, what no pointer reaches any more; values never set | large | free |
 | 4 | Memory tab (browse addresses, edit memory by hand). Pointers tab with arrows in the code; heap structures drawn as boxes | medium | free |
 | 5 | Phones: optimise the site for mobile. Today there is a one-column page below 820 px that has never been tried on a real phone. Not in the plan file yet: start with a list of what is wrong on a real phone | not estimated | free |
-| 6 | Small ones, each on its own: cancel a Build; format on save; more fonts; docs for Visualize and looking back | small each | free |
+| 6 | Small ones, each on its own: cancel a Build; format on save; more fonts; docs for Visualize and looking back; a panel in a browser window of its own | small each | free |
 | 7 | Engine, each on its own: keep one gdb alive between sessions; several CPU cores; C++ | not estimated | free |
 
 **Open questions, owner decides before the part is built:**
 
 - Stage 4, the arrows: the first sketch was rejected (arrows ended in empty space and it was not clear what pointed
   where). Make a new sketch and get an OK before writing code.
-- Stage 2, "resize next to the lines": read as a drag handle on the line-number column. Not confirmed.
+- "Resize next to the lines" was built as a drag handle on the line-number column. Not confirmed that it was meant.
 
 ## Known bugs
 
 | What | Where |
 | --- | --- |
 | Big arrays times 1,000 kept stops can use hundreds of MB | `keep()` in `src/app.js` |
+| A local array of hundreds of thousands of elements: every stop of the debugger takes half a minute (`int a[500000]`) | `vars()` in `src/engine-gcc.js` |
+| On a slow line, what was typed before the windows have loaded cannot be undone afterwards | `windows()` in `src/app.js` |
+| On a phone with a slow line the page jumps once when its styles and scripts have loaded (layout shift 0.31) | `src/style.css`, for stage 5 |
 | Two open tabs with different code: each keeps its own over a reload, but a new visit opens only the one saved last | `save()` in `src/app.js` |
 
 Not a bug: Next line never finishes on `while (1) { n++; }` in Lite. The real gdb does not come back from that line either.
@@ -54,7 +57,7 @@ Safari, real phones, macOS and Linux as a development machine.
 
 Anyone may propose one, also if it is only a sentence: open an [issue](https://github.com/TheDyXer/cc-compiler/issues)
 that says what it is and who it helps. If it fits "Decided" below and the owner says yes, it moves into "Next" and
-anyone may build it. No idea is waiting right now: the earlier ones are in stages 2, 4, 6 and 7.
+anyone may build it. No idea is waiting right now: the earlier ones are in stages 4, 6 and 7.
 
 ## Decided, do not reopen without the owner
 

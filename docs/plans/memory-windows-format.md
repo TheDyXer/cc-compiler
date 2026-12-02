@@ -1,6 +1,6 @@
 # Plan: format, windows, memory, pointers
 
-Written 2026-12-02. [The same as a page with a mock-up](plan.html) (download it to see it). Stage 1 is built. Numbers are measured on the real image under Node 24 on one Windows PC;
+Written 2026-12-02. [The same as a page with a mock-up](plan.html) (download it to see it). Stages 1 to 3 are built. Numbers are measured on the real image under Node 24 on one Windows PC;
 the working probes are in [`probes/`](probes) (`node docs/plans/probes/probe.mjs` runs them all and checks itself).
 
 ## The requests
@@ -34,7 +34,9 @@ and the points marked "idea" were ideas first; nothing about them is measured ye
   that changes more is refused.
 - The example programs are already in the default style (Allman): the test keeps it so.
 
-## Stage 2: windows
+## Stage 2: windows (built, except point 6)
+
+The code is in `src/dock.js`; how it came out is in [internals](../internals.md). Point 6 moved to stage 6.
 
 1. `dockview-core` (MIT, 8.11.0 looked at; 413 KB, 96 KB compressed, no dependencies), loaded on desktop only. Panels:
    Editor, Watches, Call stack, Console, Build messages. Today's arrangement is the default.
@@ -47,7 +49,10 @@ and the points marked "idea" were ideas first; nothing about them is measured ye
 Done when drag, split, float, close, reopen and reload work, the old browser tests pass unchanged, and Lighthouse
 accessibility is still 100.
 
-## Stage 3: Resources
+## Stage 3: Resources (built)
+
+Built with two changes: the tracker is linked in only while Track memory is ticked, and the reachability check has limits
+(2,000 blocks, one thread). Point 5's roots also include registers. See [internals](../internals.md).
 
 **Words on screen.** A block is *in use* while the program runs and something points to it, *freed*, or *not freed*
 (the program ended, or is paused). A block that is not freed and that no pointer reaches any more gets the extra mark
@@ -104,6 +109,7 @@ Each is a pull request of its own.
 
 - **Cancel a Build.** Stop does nothing while gcc runs; `build()` in `src/engine-gcc.js` would have to keep its process.
 - **Format on save.** A choice in Options, off at first. Save file is the only "save" there is.
+- **A panel in a browser window of its own** (from stage 2). Not tried: the page is cross-origin isolated and its policy is strict.
 - **More fonts.** Only fonts already on the visitor's computer: the page loads nothing from elsewhere.
 - **Docs for Visualize and looking back.** The Help has them; `docs/how-it-works.md` and `docs/internals.md` do not.
 
@@ -112,7 +118,10 @@ Each is a pull request of its own.
 Each is a pull request of its own. Measure before building; say in the pull request what it costs a visitor.
 
 - **Keep one gdb alive between sessions.** Every Debug starts a new one (about 1.5 s).
-- **Several CPU cores.** unkernel can, `src/vm.js` boots one. Find out first whether one program gains anything.
+- **Several CPU cores.** unkernel can, `src/vm.js` boots one. Measured 2026-12-02 (Node, one PC): cores alone change nothing
+  (a Build of three files 555 ms with 1, 2 or 4; a step 15 to 17 ms), while the start takes 0.25 to 0.35 s longer and 2 to 4
+  cores need 100 to 200 MB more. Only together with compiling the files side by side they help, and only projects with
+  several files: 2 files 547 to 340 ms, 5 files 1,320 to 475 ms with 4 cores. One file: nothing.
 - **C++.** The image has no `g++`, so it changes and grows; only the owner publishes an image. File names, the Build
   command, Format (`main.c` in `src/format.js`) and the examples know only C today.
 
