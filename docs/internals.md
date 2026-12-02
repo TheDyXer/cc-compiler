@@ -259,7 +259,8 @@ None of it touches the page, so the same file runs under Node in the tests.
   on undo and redo. The text goes in like typed text, so one undo brings the old one back.
 - **The font** is the CSS variable `--mono`. The width of one character is measured again after a change, because the
   page works out with it where the caret is.
-- **State** is one JSON object in `localStorage` under the key `cc.v1`, written 250 ms after the last change:
+- **State** is one JSON object under the key `cc.v1`, written 250 ms after the last change to `sessionStorage` (so each
+  open tab gets its own code back after a reload) and to `localStorage` (what a new tab opens):
 
 ```
 { files: [{ name, text }], cur, bps: [{ file, line }], watches: ["t[i]"], flags, bottom }

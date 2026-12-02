@@ -740,12 +740,115 @@ async function formatting() {
   } finally { await page.close().catch(() => {}); }
 }
 
+// small things that were wrong once; every one is checked, also after the first failure
+async function details() {
+  const page = await openPage(base + "?engine=lite");
+  const wrong = [];
+  const check = async (what, fn) => { try { await fn(); } catch (e) { wrong.push(`${what}: ${e.message}`); } };
+  const state = (re, ms = 10000) => page.wait(`${re}.test(T.state()) && T.state()`, ms);
+  const key = async (key, windowsVirtualKeyCode, text) => { for (const type of ["keyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode, text: type === "keyDown" ? text : undefined }); };
+  const ready = async () => { await page.wait("document.readyState === 'complete' && typeof T === 'undefined'"); await page.run(HELPERS); await page.wait(`T.chip().startsWith("lite|")`); };
+  const COUNT = "#include <stdio.h>\nint main(void)\n{\n    int x = 1;\n    x = 2;\n    x = 3;\n    x = 4;\n    return 0;\n}\n";
+  try {
+    await ready();
+    await check("a comment over several lines is one comment", async () => {
+      await page.run(`T.setCode("int a; /* one\\n   int two;\\n*/ int b; // three\\nint c; /* open\\nint d;")`);
+      assert.deepEqual(await page.run(`[...document.querySelectorAll("#hl i.c")].map((i) => i.textContent)`), ["/* one\n   int two;\n*/", "// three", "/* open\nint d;"]);
+    });
+    await check("a watch added while looking back has its value at now", async () => {
+      await page.run(`T.setCode(${JSON.stringify(COUNT)}); T.key("F7")`);
+      await state("/line 4/");
+      for (const line of [5, 6, 7]) { await page.run(`T.key("F7")`); await state(`/line ${line}/`); }
+      await page.wait(`T.hist().at === "stop 4 of 4"`);
+      await page.run(`T.back(); document.getElementById("watch-in").value = "x * 10"; document.getElementById("watch-form").requestSubmit()`);
+      assert.deepEqual(await page.run("T.rows(3)"), ["x * 10="], "nothing is known about it back then");
+      await page.run("T.now()");
+      await page.wait(`T.rows(3)[0] === "x * 10=30"`, 3000);
+    });
+    await check("F5 while looking back does what a click on the line number does", async () => {
+      await page.run("T.back()");
+      const says = await state("/^Looking back/");
+      await page.run(`T.bp(5)`);
+      assert.equal(await page.run("T.state()"), says);
+      const at = COUNT.indexOf("x = 4");
+      await page.run(`{ const s = document.getElementById("src"); s.focus(); s.setSelectionRange(${at}, ${at}); } T.key("F5")`);
+      assert.equal(await page.run("T.state()"), says);
+      assert.deepEqual(await page.run(`[...document.querySelectorAll("#lines .ln.bp")].map((e) => +e.dataset.l)`), [5, 7]);
+    });
+    await page.run(`T.key("F8", { shiftKey: true })`);
+    await state("/^Stopped/");
+    await check("Enter in the gcc options saves them, Cancel and closing do not", async () => {
+      await page.run(`document.body.dataset.engine = "gcc"; T.click("#opts-btn"); document.getElementById("flags").value = "-Wextra"; document.getElementById("flags").focus()`);
+      await key("Enter", 13, "\r");
+      await state("/^Options saved/", 3000);
+      const closed = (how) => page.run(`new Promise((ok) => { const o = document.getElementById("opts"); T.click("#opts-btn"); document.getElementById("flags").value = "-Werror"; o.addEventListener("close", () => ok(T.click("#opts-btn") || document.getElementById("flags").value), { once: true }); ${how}; })`);
+      assert.equal(await closed(`[...o.querySelectorAll("button")].find((b) => b.textContent === "Cancel").click()`), "-Wextra", "Cancel");
+      await page.run(`document.getElementById("opts").close("")`);
+      assert.equal(await closed("o.close()"), "-Wextra", "closed without an answer, after a Save");
+    });
+    await page.run(`document.getElementById("opts").close(""); document.body.dataset.engine = "lite"`);
+    await check("two tabs: a reload brings back the code of that tab", async () => {
+      const second = `window.TAB2`;
+      const type = (w, t) => page.run(`{ const s = ${w}.document.getElementById("src"); s.value = ${JSON.stringify(t)}; s.dispatchEvent(new ${w}.Event("input")); } new Promise((ok) => setTimeout(ok, 500))`);      // the save is 250 ms behind
+      await page.send("Runtime.evaluate", { expression: `window.TAB2 = window.open("/?engine=lite")`, userGesture: true });
+      await page.wait(`${second} && ${second}.document.getElementById("engine")?.dataset.kind === "lite"`);
+      await type("window", "int one;\n");
+      await type(second, "int two;\n");
+      await page.run("delete window.T; location.reload()").catch(() => {});
+      await ready();
+      assert.equal(await page.run(`document.getElementById("src").value`), "int one;\n");
+      // a new visit, in a tab of its own, opens what was saved last
+      await page.run(`sessionStorage.clear(); window.SAVE = null; true`);
+      await page.run("delete window.T; location.reload()").catch(() => {});
+      await ready();
+      assert.equal(await page.run(`document.getElementById("src").value`), "int two;\n");
+    });
+    await check("nothing in the top bar moves when the status or the engine's name changes", async () => {
+      const TEXTS = ["Ready", "Ready. Press Run (F9), or click a line number and press Debug (F8)", "Paused in coldest(), week.c line 24 (breakpoint)", "Visualize: keeping every step. If the program asks for input, type it below"];
+      const bad = [];
+      for (const w of [830, 1000, 1180, 1280, 1350, 1366, 1400, 1420, 1440, 1500, 1536, 1561, 1570, 1600, 1920]) {
+        await page.size(w, 800);
+        const seen = await page.run(`(() => { const out = new Set(); document.body.dataset.engine = "gcc";
+          for (const chip of ["Starting…", "Starting the compiler…", "GCC 15.2.0 · GDB 16.3"]) for (const t of ${JSON.stringify(TEXTS)}) {
+            document.getElementById("engine").textContent = chip; document.getElementById("state").textContent = t;
+            out.add(document.querySelector(".bar").offsetHeight + " high, status at " + Math.round(document.getElementById("state").getBoundingClientRect().left) + ", Help at " + Math.round(document.getElementById("help-btn").getBoundingClientRect().left));
+          } return [...out]; })()`);
+        if (seen.length > 1) bad.push(`${w}: ${seen.join(" / ")}`);
+        if (w >= 1366 && !seen[0].startsWith("60 ")) bad.push(`${w}: more than one row: ${seen[0]}`);
+      }
+      assert.deepEqual(bad, []);
+    });
+  } catch (e) { wrong.push(e.message); } finally { await page.close().catch(() => {}); }
+  const gcc = await openPage(base);
+  try {
+    await gcc.wait("document.readyState === 'complete'");
+    await gcc.run(HELPERS);
+    await gcc.wait(`T.chip().startsWith("gcc|")`, 90000);
+    await check("Visualize at an input call: the Input line has the keyboard", async () => {
+      await gcc.run(`T.setCode(${JSON.stringify('#include <stdio.h>\nint main(void)\n{\n    int x = 0;\n    scanf("%d", &x);\n    printf("<%d>", x);\n    return 0;\n}\n')}); T.vis()`);
+      await gcc.wait(`document.activeElement.id === "in"`, 60000);
+      for (const [k, c, t] of [["7", 55, "7"], ["Enter", 13, "\r"]]) await gcc.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, windowsVirtualKeyCode: c, text: t });
+      await gcc.wait(`/^Finished/.test(T.state())`, 30000);
+      assert.match(await gcc.run("T.out()"), /<7>/);
+      // not away from somebody who is typing a watch
+      await gcc.run(`T.vis()`);
+      await gcc.wait(`T.hist().shown`, 30000);
+      await gcc.run(`document.getElementById("watch-in").focus()`);
+      await new Promise((r) => setTimeout(r, 3000));
+      assert.equal(await gcc.run("document.activeElement.id"), "watch-in");
+    });
+  } catch (e) { wrong.push(e.message); } finally { await gcc.close().catch(() => {}); }
+  console.log(wrong.length ? `[details] FAILED\n  ${wrong.join("\n  ")}` : "[details] OK");
+  return !wrong.length;
+}
+
 let ok = true;
 if (which === "gcc" || which === "all") ok = (await scenario("gcc", "", "gcc")) && ok;
 if (which === "lite" || which === "all") ok = (await scenario("lite", "?engine=lite", "lite")) && ok;
 if (which === "rough" || which === "all") ok = (await rough()) && ok;
 if (which === "theme" || which === "all") ok = (await theme()) && ok;
 if (which === "format" || which === "all") ok = (await formatting()) && ok;
+if (which === "details" || which === "all") ok = (await details()) && ok;
 if (which === "history" || which === "all") {
   ok = (await history("history-gcc", "", "gcc")) && ok;
   ok = (await history("history-lite", "?engine=lite", "lite")) && ok;

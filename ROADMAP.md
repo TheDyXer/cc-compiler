@@ -14,6 +14,7 @@ names it; until then it is free.
 | 2026-12-02 | Step back: every debugger stop is kept, a bar goes back and forth. Visualize: the whole run, line by line |
 | 2026-12-02 | Dark mode: follows the system, a button switches it, all pages |
 | 2026-12-02 | Stage 1: Format button (clang-format, Shift+Alt+F, four styles) and font choice, both remembered in the browser |
+| 2026-12-02 | Small bugs: comments over several lines, watches and F5 while looking back, the Input line in Visualize, Enter in the options, two open tabs, a top bar that does not move |
 | 2026-12-02 | Set-up for contributors: this file, `CONTRIBUTING.md`, `npm run get-image`, `npm run agent-setup` |
 
 ## Next
@@ -40,18 +41,14 @@ The stages can be done in any order, except that 4 builds on 3.
 
 | What | Where |
 | --- | --- |
-| From the second line of a `/* */` comment on, text is coloured as code | `HL` in `src/app.js` |
-| A watch added while looking back is empty at "now" until the next stop | `src/app.js`, looking back |
-| F5 and a click on a line number behave differently while looking back | `src/app.js` |
 | Big arrays times 1,000 kept stops can use hundreds of MB | `keep()` in `src/app.js` |
-| Visualize at a `scanf` does not focus the Input line (gcc engine) | `src/app.js` |
-| Lite: Next line never finishes on `while (1) { n++; }` | Lite's source, not in this repository |
-| Two open tabs: each saves its whole project over the other's, so the code of the tab that saved first is gone after a reload | `save()` in `src/app.js` |
-| Top bar takes two rows around 1420 and 1570 px with a long status text, and goes from one row to two while the page loads around 1350 px | `src/style.css` |
+| Two open tabs with different code: each keeps its own over a reload, but a new visit opens only the one saved last | `save()` in `src/app.js` |
+
+Not a bug: Next line never finishes on `while (1) { n++; }` in Lite. The real gdb does not come back from that line either.
 
 ## Not tested yet
 
-Firefox, Safari, real phones, macOS and Linux as a development machine.
+Safari, real phones, macOS and Linux as a development machine.
 
 ## Ideas are open
 

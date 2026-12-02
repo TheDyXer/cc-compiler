@@ -85,7 +85,8 @@ like; to suggest a better shared set-up, change `contributor-setup/`.
 - **A new page file goes into `PAGE` in `build.mjs`**, or it is not on the site.
 - **Text never becomes part of a command.** File names and gcc options are arguments; expressions go through `miQuote`.
 - **The editor line is 21 px** in both `LINE` (app.js) and `--lh` (style.css). Change both or neither.
-- **The top bar is full.** It must stay one row at 1440, 1536, 1600 and 1920 px with the gcc engine.
+- **The top bar is full.** It must stay one row from 1366 px up with the gcc engine, and nothing in it may move when its
+  texts change (`node tests/browser.mjs details` checks both).
 - **Comments say why**, in one line, and the page speaks plain English.
 - **Docs follow the code.** If your change makes a sentence in `docs/` or `README.md` wrong, fix that sentence.
 - **Keep it public-safe.** No secrets, no personal data, no local paths, no school worksheets or other people's

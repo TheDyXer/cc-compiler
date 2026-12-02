@@ -9,6 +9,8 @@ import { STYLES, sameCode, follow, load as loadFormatter, format } from "./forma
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const STORE = "cc.v1";
+// kept twice: for this tab (two open tabs do not take each other's code at a reload) and for the next new one
+const STORES = ["sessionStorage", "localStorage"];
 const LINE = 21;                 // height of one editor line in px; the CSS has the same number as --lh
 const HELLO = '#include <stdio.h>\n\nint main(void)\n{\n    printf("Hello!\\n");\n    return 0;\n}\n';
 const FIRST = EXAMPLES[0].files;
@@ -47,8 +49,8 @@ let bpsLater = false;            // breakpoints changed while Visualize recorded
 
 function fresh(files) { return { files: files.map((f) => ({ name: f.name, text: f.text })), cur: 0, bps: [], watches: [], flags: DEFAULT_FLAGS, bottom: Math.round(Math.min(210, Math.max(130, window.innerHeight * 0.27))) }; }
 function load() {
-  try {
-    const s = JSON.parse(localStorage.getItem(STORE));
+  for (const store of STORES) try {
+    const s = JSON.parse(self[store].getItem(STORE));
     if (s && Array.isArray(s.files) && s.files.length && s.files.every((f) => f && typeof f.name === "string" && typeof f.text === "string")) {
       return {
         files: s.files.map((f) => ({ name: f.name, text: f.text })),
@@ -72,7 +74,9 @@ try {
 let saveTimer = 0;
 function save() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => { try { localStorage.setItem(STORE, JSON.stringify(st)); } catch (e) { /* storage full or off: the work is just not kept */ } }, 250);
+  saveTimer = setTimeout(() => {
+    for (const store of STORES) try { self[store].setItem(STORE, JSON.stringify(st)); } catch (e) { /* storage full or off: the work is just not kept */ }
+  }, 250);
 }
 const file = () => st.files[st.cur];
 const live = () => active && (phase === "paused" || phase === "error");
@@ -205,7 +209,7 @@ $("save-btn").addEventListener("click", () => {
 });
 
 // ---------- editor ----------
-const HL = /(\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$))|("(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?)|(^[ \t]*#[ \t]*[a-z]+)|\b(?:(void|char|short|int|long|float|double|signed|unsigned|const|static|extern|struct|union|enum|typedef|bool|size_t|FILE)|(if|else|for|while|do|switch|case|default|break|continue|return|sizeof|goto))\b|((?:\b0[xX][0-9a-fA-F]+|\b\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+)[uUlLfF]*)/gm;
+const HL = /(\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|(?![\s\S])))|("(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?)|(^[ \t]*#[ \t]*[a-z]+)|\b(?:(void|char|short|int|long|float|double|signed|unsigned|const|static|extern|struct|union|enum|typedef|bool|size_t|FILE)|(if|else|for|while|do|switch|case|default|break|continue|return|sizeof|goto))\b|((?:\b0[xX][0-9a-fA-F]+|\b\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+)[uUlLfF]*)/gm;
 function highlight(text) {
   let out = "", last = 0, m;
   HL.lastIndex = 0;
@@ -560,14 +564,18 @@ function endSession(text, kind) {
   refresh();
 }
 // what the engine reports about the running program
+let slowStep = 0;
 function onState(s) {
   if (!active) return;               // a late word from a session that was stopped
+  clearTimeout(slowStep);
   toNow();
   const hex = (n) => `0x${(n >>> 0).toString(16).toUpperCase()}`;
   switch (s.state) {
     case "running":
       phase = "running"; waiting = !!s.waiting; stop = null;
       setState(waiting ? "The program waits for input: type it in the console below" : "Running…", waiting ? "wait" : "run");
+      // gdb cannot tell that the program waits for input. A step of Visualize that takes this long probably does
+      if (rec) slowStep = setTimeout(() => { if (rec && document.activeElement !== $("watch-in")) $("in").focus({ preventScroll: true }); }, 400);
       break;
     case "paused":
       phase = "paused"; newStop = true;
@@ -617,7 +625,7 @@ function count(name) {
 async function act(a) {
   const always = a === "stop" || a === "bp" || a === "pause";      // these make sense while a start is still under way
   if (working && !always) return;
-  if (looking()) {                   // the forward keys walk through the kept stops; anything else comes back to now first
+  if (looking() && a !== "bp") {     // the forward keys walk through the kept stops; anything else comes back to now first
     if (a === "next" || a === "step" || a === "out") return move(1);
     toNow();
     if (a === "debug") return;
@@ -794,8 +802,11 @@ function toNow() {
   if (!looking()) return;
   at = -1;
   setState(nowSays.text, nowSays.kind);
-  if (live()) bring(hist[hist.length - 1], hist[hist.length - 2], rawBase + rawLog.length);
-  else {
+  if (live()) {
+    const k = hist[hist.length - 1];
+    bring(k, hist[hist.length - 2], rawBase + rawLog.length);
+    if (st.watches.some((w) => !k.watches.has(w))) inspect();          // added while looking back: it has a value now
+  } else {
     stop = null; frames = []; frameSel = 0; vars = { args: [], locals: [] }; watchVals = []; prevVals = new Map();
     renderWatches(); renderStack(); placeMark(); drawConsole(rawBase + rawLog.length);
   }
@@ -862,7 +873,8 @@ $("split").addEventListener("keydown", (e) => {
 $("help-btn").addEventListener("click", () => $("help").showModal());
 $("engine").addEventListener("click", () => $("help").showModal());
 $("limits").textContent = LITE_LIMITS;
-$("opts-btn").addEventListener("click", () => { $("flags").value = st.flags; for (const id of ["font", "style"]) $(id).value = look[id]; $("opts").showModal(); });
+$("opts-btn").addEventListener("click", () => { $("flags").value = st.flags; for (const id of ["font", "style"]) $(id).value = look[id]; $("opts").returnValue = ""; $("opts").showModal(); });
+$("opts-cancel").addEventListener("click", () => $("opts").close());          // not a submit button: Enter would press it instead of Save
 $("flags-default").addEventListener("click", () => { $("flags").value = DEFAULT_FLAGS; });
 $("opts").addEventListener("close", () => {
   if ($("opts").returnValue !== "save") return;
