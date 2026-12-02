@@ -76,7 +76,7 @@ To host it, copy `dist/site` to any static web server that answers Range request
 - **Default gcc options are `-Wall -std=gnu17 -fpermissive -fsigned-char`**, so gcc 15 accepts what the gcc of a
   school PC accepts. The user can change them (Options).
 - **The two big files end in `.bin`**: Cloudflare caches that extension at its edge by default; for `.wasm` or
-  `.erofs` it would need a cache rule in the zone.
+  `.erofs` it would need a cache rule in the zone. For the same reason unkernel's two `.mjs` files are served as `.js`.
 - **The page's scripts live in `b/<hash>/`**: Cloudflare lets browsers keep a `.js` for an hour whatever the server
   says, and a visitor must not run an old script against a new image.
 - **Reference points**: `tests/ref` and `tests/proj` hold what real GCC 13 on Windows prints for the same programs;

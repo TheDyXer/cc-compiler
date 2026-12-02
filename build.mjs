@@ -39,7 +39,7 @@ const cfVersion = JSON.parse(readFileSync(cf + "package.json", "utf8")).version;
 // the versions the page shows come from the image's package list (gcc-15.2.0-r5 -> 15.2.0), not from running the tools
 const packageList = readFileSync(root + "image/packages.txt", "utf8");
 const versionOf = (name) => { const m = new RegExp(`^${name}-(\\d[\\w.]*?)-r\\d+ `, "m").exec(packageList); if (!m) throw new Error(`image/packages.txt has no ${name}`); return m[1]; };
-const buildJs = `// written by build.mjs\nexport const IMAGE = ${JSON.stringify("/" + imgFile)};\nexport const UNKERNEL = ${JSON.stringify("/" + ukDir + "web.mjs")};\nexport const KERNEL = ${JSON.stringify("/" + kernelFile)};\nexport const VERSIONS = ${JSON.stringify([versionOf("gcc"), versionOf("gdb")])};\nexport const FORMATTER = ${JSON.stringify("/" + cfDir)};\n`;
+const buildJs = `// written by build.mjs\nexport const IMAGE = ${JSON.stringify("/" + imgFile)};\nexport const UNKERNEL = ${JSON.stringify("/" + ukDir + "web.js")};\nexport const KERNEL = ${JSON.stringify("/" + kernelFile)};\nexport const VERSIONS = ${JSON.stringify([versionOf("gcc"), versionOf("gdb")])};\nexport const FORMATTER = ${JSON.stringify("/" + cfDir)};\n`;
 const parts = [...PAGE.map((f) => readFileSync(root + "src/" + f)), readFileSync(root + "vendor/cc-lite.js"), Buffer.from(buildJs)];
 const id = parts.reduce((h, p) => h.update(p), createHash("sha256")).digest("hex").slice(0, 10);
 const b = `b/${id}/`;
@@ -56,7 +56,11 @@ const page = (file, ...refs) => refs.reduce((html, ref) => {
 const THEME = ['href="theme.css"', 'src="theme.js"'];
 writeFileSync(site + "index.html", page("index.html", ...THEME, 'href="style.css"', 'href="app.js"', 'src="app.js"'));
 // only what the browser entry loads: the SDK, its core chunk and the kernel; and the licence texts that go with them
-for (const f of ["dist/web.mjs", "dist/_chunks/core.mjs"]) cpSync(uk + f, site + ukDir + f.slice(5));
+// the two scripts as .js: Cloudflare keeps that extension at its edge by default, a .mjs comes through the home line for every new visitor
+const sdk = readFileSync(uk + "dist/web.mjs", "utf8"), core = '"./_chunks/core.mjs"';
+if (!sdk.includes(core)) throw new Error(`unkernel's web.mjs no longer imports ${core}`);
+writeFileSync(site + ukDir + "web.js", sdk.replaceAll(core, '"./_chunks/core.js"'));
+cpSync(uk + "dist/_chunks/core.mjs", site + ukDir + "_chunks/core.js");
 cpSync(uk + "dist/unkernel.wasm", site + kernelFile);
 for (const f of ["LICENSE", "LICENSE-MIT", "THIRD-PARTY.md"]) cpSync(uk + f, site + ukDir + f + (f.endsWith(".md") ? "" : ".txt"));
 writeFileSync(site + imgFile, image);

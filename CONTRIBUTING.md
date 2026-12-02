@@ -109,7 +109,7 @@ like; to suggest a better shared set-up, change `contributor-setup/`.
 - On Windows, Git Bash heredocs given by an agent may halve backslashes. Write C text with `\n` from a file.
 - Chrome's redo loses a line when a scripted replacement in a textarea ends in a newline (`formatFile` in `app.js`).
 - `tests/proj/bug.out` and line numbers in the tests belong to the "Find the bug" example; change them together.
-- Cloudflare caches `.bin` by default and nothing else of ours; hashed folders under `b/` may be kept for good.
+- Cloudflare caches `.bin`, `.js` and `.css` by default, not `.mjs` or `.wasm` (the build renames those); hashed folders under `b/` may be kept for good.
 
 ## Deploying
 

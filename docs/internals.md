@@ -358,8 +358,8 @@ service worker leaves them alone. The page reports clicks on Build, Run and Debu
 [`src/app.js`](../src/app.js); where the script is missing (a copy of the site, a blocker, offline) nothing happens.
 
 `index.html` is rewritten to point into `/b/HASH/`, so a visitor can never run an old script against a new image.
-The big files end in `.bin` because Cloudflare keeps that extension at its edge by default. The pages you are
-reading are made by the same build from `docs/*.md` ([`tools/md.mjs`](../tools/md.mjs)).
+The big files end in `.bin`, and unkernel's two `.mjs` files in `.js`, because Cloudflare keeps those extensions at
+its edge by default. The pages you are reading are made by the same build from `docs/*.md` ([`tools/md.mjs`](../tools/md.mjs)).
 
 ## 14. The fallback interpreter
 
