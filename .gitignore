@@ -2,3 +2,9 @@ node_modules/
 out/
 dist/
 scratch/
+# agent files: every contributor has their own copy (npm run agent-setup), none belongs in the repository
+.claude
+.mcp.json
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md

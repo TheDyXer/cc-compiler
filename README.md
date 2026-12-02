@@ -25,10 +25,16 @@ index.html + b/<hash>/app.js      the page: editor, breakpoints, watches, call s
 
 Both engines answer to the same contract (top of `src/engine-gcc.js`), so the page does not care which one runs.
 
+## Contributing
+
+People and coding agents: start with [CONTRIBUTING.md](CONTRIBUTING.md) (set-up, rules, how to verify) and
+[ROADMAP.md](ROADMAP.md) (done, next, known bugs). `npm run agent-setup` gives a coding agent the same set-up.
+
 ## Commands
 
 | Command | What it does |
 | --- | --- |
+| `npm run get-image` | Downloads the live site's disk image to `out/cc.erofs`, so nothing has to be built for the tests |
 | `npm test` | Unit tests, and the gcc engine against the real image in Node (needs `out/cc.erofs`) |
 | `node image/build.mjs` | Builds `out/cc.erofs` (about 3 minutes, needs internet and WSL: see below) |
 | `node image/trace.mjs` | Records `image/hot-gcc.txt` and `hot-gdb.txt` again (after a package change) |
@@ -81,7 +87,7 @@ This repository's own code is under the MIT license (`LICENSE`), except `image/m
 unkernel and is GPL-2.0-or-later (`image/mkfs/LICENSE`).
 
 What the built site ships is not in this repository and keeps its own licences: the kernel is GPL-2.0, and each
-package in the image has its own; `licenses.html` (generated from `out/packages.txt`) lists them with the places to
+package in the image has its own; `licenses.html` (generated from `image/packages.txt`) lists them with the places to
 get the source.
 
 `vendor/cc-lite.js` is the built file of the fallback interpreter (written for the first version of this site, MIT

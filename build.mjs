@@ -12,7 +12,7 @@ const root = fileURLToPath(new URL("./", import.meta.url));
 const site = root + "dist/site/";
 const LITE = process.env.CC_LITE;      // a newer build of the fallback interpreter (its own project); vendor/cc-lite.js is used as it is without
 const esc = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
-if (!existsSync(root + "out/cc.erofs")) throw new Error("out/cc.erofs is missing: run `node image/build.mjs`");
+if (!existsSync(root + "out/cc.erofs")) throw new Error("out/cc.erofs is missing: run `npm run get-image` (or `node image/build.mjs` to build it)");
 
 rmSync(site, { recursive: true, force: true });
 const uk = root + "node_modules/unkernel/";
@@ -29,8 +29,8 @@ mkdirSync(site + "img", { recursive: true });
 const PAGE = ["theme.css", "theme.js", "style.css", "app.js", "term.js", "mi.js", "engine-gcc.js", "engine-lite.js", "examples.js", "vm.js"];
 if (LITE && existsSync(LITE)) { mkdirSync(root + "vendor", { recursive: true }); cpSync(LITE, root + "vendor/cc-lite.js"); }      // refresh the copy that travels with this project
 // the versions the page shows come from the image's package list (gcc-15.2.0-r5 -> 15.2.0), not from running the tools
-const packageList = readFileSync(root + "out/packages.txt", "utf8");
-const versionOf = (name) => { const m = new RegExp(`^${name}-(\\d[\\w.]*?)-r\\d+ `, "m").exec(packageList); if (!m) throw new Error(`out/packages.txt has no ${name}`); return m[1]; };
+const packageList = readFileSync(root + "image/packages.txt", "utf8");
+const versionOf = (name) => { const m = new RegExp(`^${name}-(\\d[\\w.]*?)-r\\d+ `, "m").exec(packageList); if (!m) throw new Error(`image/packages.txt has no ${name}`); return m[1]; };
 const buildJs = `// written by build.mjs\nexport const IMAGE = ${JSON.stringify("/" + imgFile)};\nexport const UNKERNEL = ${JSON.stringify("/" + ukDir + "web.mjs")};\nexport const KERNEL = ${JSON.stringify("/" + kernelFile)};\nexport const VERSIONS = ${JSON.stringify([versionOf("gcc"), versionOf("gdb")])};\n`;
 const parts = [...PAGE.map((f) => readFileSync(root + "src/" + f)), readFileSync(root + "vendor/cc-lite.js"), Buffer.from(buildJs)];
 const id = parts.reduce((h, p) => h.update(p), createHash("sha256")).digest("hex").slice(0, 10);
@@ -54,7 +54,7 @@ for (const f of ["LICENSE", "LICENSE-MIT", "THIRD-PARTY.md"]) cpSync(uk + f, sit
 writeFileSync(site + imgFile, image);
 
 // licenses.html: the template plus what is really inside the image
-const packages = readFileSync(root + "out/packages.txt", "utf8").trim().split("\n").map((l) => /^(\S+) \S+ \{(\S+)\} \((.*)\)/.exec(l)).filter(Boolean);
+const packages = packageList.trim().split("\n").map((l) => /^(\S+) \S+ \{(\S+)\} \((.*)\)/.exec(l)).filter(Boolean);
 const rows = packages.map(([, pkg, origin, lic]) => `<tr><td><a href="https://pkgs.alpinelinux.org/packages?name=${encodeURIComponent(origin)}&branch=v3.24&arch=aarch64" rel="noopener">${esc(pkg)}</a></td><td>${esc(lic)}</td></tr>`).join("\n");
 writeFileSync(site + "licenses.html", page("licenses.html", ...THEME).replace("<!--PACKAGES-->", rows).replaceAll("@UNKERNEL@", version).replaceAll("@UKDIR@", ukDir).replaceAll("@COMMIT@", version.split("-").pop()));
 // "How it works": docs/*.md is the one text. The repository shows it as Markdown, the site as these two pages.

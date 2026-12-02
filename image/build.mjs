@@ -11,7 +11,7 @@
 import { createKernel, fetchDistro, directBackend, nodeFs, F_RO } from "unkernel";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, copyFileSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { GccEngine } from "../src/engine-gcc.js";
 import { EXAMPLES } from "../src/examples.js";
@@ -48,6 +48,7 @@ if (process.argv[2] !== "measure") {
     await sh("cp -r /extra/. /build/root/ && chmod 755 /build/root/usr/local/bin/cls /build/root/usr/local/bin/pause");
     await sh("cd /build/root && rm -rf var/cache/apk/* usr/share/man usr/share/doc usr/share/info usr/lib/python3*/test usr/lib/python3*/ensurepip usr/lib/python3*/idlelib usr/lib/python3*/tkinter; du -sh .");
     await sh("apk --root /build/root list -I 2>/dev/null | sort > /out/packages.txt; wc -l < /out/packages.txt");
+    copyFileSync(out + "packages.txt", root + "image/packages.txt");      // in the repository: the site build reads it, also next to a downloaded image
     // The tar's order is the image's order: every directory (no data, but each must exist before its files), the
     // hot files as listed, then the rest by name. A listed file this root does not have is skipped.
     await sh("cat > /tmp/hot.list", hot.map((p) => "./" + p).join("\n") + "\n");
@@ -144,7 +145,7 @@ if (debug.stray > 4 * MiB || debug.end > debug.bytes * 1.5) console.log("WARNING
 
 // unkernel's distro header in the image's first 1024 bytes (free in erofs): "KWDISTRO", version 1, header length,
 // image size, prefetch, distro name (32 bytes), image id (64), and the end of the background fetch (js: distro.ts)
-const id = "cc-" + createHash("sha256").update(text("out/packages.txt")).update(hot.join("\n")).digest("hex").slice(0, 16);
+const id = "cc-" + createHash("sha256").update(text("image/packages.txt")).update(hot.join("\n")).digest("hex").slice(0, 16);
 const head = Buffer.alloc(136);
 head.write("KWDISTRO", 0, "latin1");
 head.writeUInt32LE(1, 8); head.writeUInt32LE(136, 12);

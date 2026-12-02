@@ -28,7 +28,7 @@ const reset = () => { out = ""; states = []; waiters = []; };
 const text = () => out.replace(/\r\n/g, "\n");
 
 before(async () => {
-  if (!existsSync(image)) throw new Error("out/cc.erofs is missing: run `node image/build.mjs`");
+  if (!existsSync(image)) throw new Error("out/cc.erofs is missing: run `npm run get-image`");
   vm = await createKernel({ distro: image, memoryMiB: 512 });
   reset();
   eng = new GccEngine(vm, {
