@@ -12,8 +12,8 @@ mkdirSync(shots, { recursive: true });
 const which = process.argv[2] || "all";
 const base = process.env.CC_URL || "http://127.0.0.1:8792/";
 // what the disk image costs a visitor: how many requests, how many bytes (local server only)
-const img = { n: 0, bytes: 0 };
-const server = process.env.CC_URL ? null : await serve(8792, { "/": root + "dist/site" }, (path, bytes) => { if (path.startsWith("/img/")) { img.n++; img.bytes += bytes; } });
+const img = { n: 0, bytes: 0 }, served = [];
+const server = process.env.CC_URL ? null : await serve(8792, { "/": root + "dist/site" }, (path, bytes) => { served.push(path); if (path.startsWith("/img/")) { img.n++; img.bytes += bytes; } });
 const imgCost = () => `image: ${img.n} requests, ${(img.bytes / 1048576).toFixed(1)} MB`;
 
 // small helpers that live in the page
@@ -531,6 +531,9 @@ async function offline() {
     await visit();
     log("the page opened and the compiler started with the server gone");
     await use();
+    await page.run(`T.setCode("int main(void){return 0;}"); T.click("#format-btn")`);
+    log("offline: " + (await state("/formatted|formatter could not/")));
+    assert.equal(await page.run(`document.getElementById("src").value`), "int main(void)\n{\n    return 0;\n}");
     // headers and a library nothing has touched before: they come from the kept image
     await page.run(`T.setCode(${JSON.stringify('#include <math.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <time.h>\nint main(void)\n{\n    char *s = malloc(16);\n    strcpy(s, "offline");\n    printf("%s %.3f %d\\n", s, sqrt(2.0), (int)(time(NULL) > 0));\n    free(s);\n    return 0;\n}\n')})`);
     await page.run(`T.key("F9")`);
@@ -592,11 +595,157 @@ async function theme() {
   } finally { await page.close().catch(() => {}); }
 }
 
+// the Format button (what it does to code: tests/format.test.mjs) and the font
+async function formatting() {
+  const page = await openPage(base + "?engine=lite");
+  const state = (re) => page.wait(`${re}.test(T.state()) && T.state()`, 20000);
+  const src = () => page.run(`document.getElementById("src").value`);
+  const bps = () => page.run(`[...document.querySelectorAll("#lines .ln.bp")].map((e) => +e.dataset.l)`);
+  const press = () => page.run(`T.click("#format-btn")`);
+  const keys = () => page.run(`document.getElementById("src").dispatchEvent(new KeyboardEvent("keydown", { key: "F", code: "KeyF", shiftKey: true, altKey: true, bubbles: true, cancelable: true }))`);
+  const edit = (what, arg) => page.run(`document.getElementById("src").focus(); document.execCommand("${what}", false, ${JSON.stringify(arg ?? null)})`);
+  // makes a choice in Options and saves
+  const option = (id, value) => page.run(`new Promise((ok) => { document.getElementById("opts").addEventListener("close", () => ok(), { once: true }); T.click("#opts-btn"); document.getElementById("${id}").value = "${value}"; T.click('#opts button[value="save"]'); })`);
+  const MESSY = `#include <stdio.h>\nint main(void){int i;\nfor(i=0;i<3;i++){\nprintf("%d ",i);}\n\nreturn 0;}\n`;
+  const TIDY = `#include <stdio.h>\nint main(void)\n{\n    int i;\n    for (i = 0; i < 3; i++)\n    {\n        printf("%d ", i);\n    }\n\n    return 0;\n}\n`;
+  const KNR = `#include <stdio.h>\nint main(void)\n{\n    int i;\n    for (i = 0; i < 3; i++) {\n        printf("%d ", i);\n    }\n\n    return 0;\n}\n`;
+  const ran = async () => { await page.run(`T.key("F9")`); await state("/^Finished/"); return page.run("T.out()"); };
+  try {
+    await page.wait("document.readyState === 'complete'");
+    await page.run(HELPERS);
+    await page.wait(`T.chip().startsWith("lite|")`);
+    assert.ok(!served.some((p) => /clang-format/.test(p)), "the formatter is not part of a visit that does not use it");
+    await page.run(`T.setCode(${JSON.stringify(MESSY)}); T.bp(4); T.bp(6)`);
+    const before = await ran();
+    // the download fails: it says so, and the next press tries again
+    const net = (latency) => page.send("Network.emulateNetworkConditions", { offline: false, latency, downloadThroughput: -1, uploadThroughput: -1 });
+    await page.send("Network.enable");
+    await page.send("Network.setBlockedURLs", { urls: ["*clang-format*"] });
+    await press();
+    await state("/^The formatter could not be loaded/");
+    await page.send("Network.setBlockedURLs", { urls: [] });
+    // the code is edited while the download runs: the edit is left alone
+    await net(500);
+    await press();
+    await page.run(`T.setCode(${JSON.stringify(MESSY + "// mine\n")})`);
+    await state("/^Ready$/");
+    assert.equal(await src(), MESSY + "// mine\n");
+    await net(0);
+    await page.run(`T.setCode(${JSON.stringify(MESSY)})`);
+    const caret = MESSY.indexOf("return");
+    await page.run(`document.getElementById("src").setSelectionRange(${caret}, ${caret})`);
+    await press();
+    await state("/^main\\.c formatted/");
+    assert.equal(await src(), TIDY);
+    assert.equal(await page.run(`document.getElementById("hl").textContent`), TIDY + "\n");
+    assert.deepEqual(await bps(), [7, 10], "breakpoints stay on their code");
+    assert.equal(await page.run(`document.getElementById("src").selectionStart`), TIDY.indexOf("return"), "so does the caret");
+    assert.equal(await ran(), before);
+    await press();
+    await state("/^main\\.c is already formatted/");
+    // one undo, one redo
+    await edit("undo");
+    assert.equal(await src(), MESSY);
+    assert.deepEqual(await bps(), [4, 6]);
+    await edit("redo");
+    assert.equal(await src(), TIDY);
+    assert.deepEqual(await bps(), [7, 10]);
+    // typing moves breakpoints as it always did: a new line above both
+    await page.run(`document.getElementById("src").setSelectionRange(0, 0)`);
+    await edit("insertText", "\n");
+    assert.deepEqual(await bps(), [8, 11]);
+    await edit("undo");
+    assert.deepEqual(await bps(), [7, 10]);
+    // another style, from the keyboard
+    await option("style", "knr");
+    await state("/^Options saved/");
+    await keys();
+    await state("/^main\\.c formatted/");
+    assert.equal(await src(), KNR);
+    if (server) assert.equal(served.filter((p) => p.endsWith("clang-format.bin")).length, 1, "downloaded once");
+    // not while a program runs, and not in a text file
+    await page.run(`T.click("#clear-bp"); T.setCode(${JSON.stringify(MESSY)}); T.bp(4); T.key("F8")`);
+    await state("/^Paused/");
+    assert.ok(await page.run(`document.getElementById("format-btn").disabled`));
+    await keys();
+    assert.equal(await src(), MESSY);
+    assert.match(await page.run("T.state()"), /^Paused/);
+    await page.run(`T.key("F8", { shiftKey: true })`);
+    await state("/^Stopped/");
+    await page.run(`T.click("#add")`);
+    await page.run(`{ const n = document.querySelector(".rn"); n.value = "data.txt"; n.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); }`);
+    await page.run(`T.setCode("1  2\\n3")`);
+    await press();
+    await state("/^Format is for \\.c and \\.h files/");
+    assert.equal(await src(), "1  2\n3");
+    await page.run(`T.tab("main.c")`);
+    // the font: every layer of the editor, the caret's arithmetic, and the next visit
+    const font = (id) => page.run(`getComputedStyle(document.getElementById("${id}")).fontFamily`);
+    const first = await font("src");
+    const project = await page.run(`localStorage.getItem("cc.v1")`);
+    await option("font", "vscode");
+    const second = await font("src");
+    assert.match(second, /^Consolas, Menlo, Monaco, "Droid Sans Mono"/);
+    for (const id of ["hl", "gut", "out", "tree"]) assert.equal(await font(id), second, id);
+    // a long line with the caret far inside: that place must be what is on screen
+    const caretInView = () => page.run(`(() => {
+      const s = document.getElementById("src"), ed = document.getElementById("ed"), r = document.createRange();
+      T.setCode("x".repeat(3000)); s.focus(); s.setSelectionRange(2500, 2500); s.dispatchEvent(new KeyboardEvent("keyup", { key: "End" }));
+      r.setStart(document.getElementById("hl").firstChild, 2500); r.collapse(true);
+      const x = r.getBoundingClientRect().left - ed.getBoundingClientRect().left;
+      return x > document.getElementById("gut").offsetWidth && x < ed.clientWidth;
+    })()`);
+    assert.ok(await caretInView(), "the caret is kept in view with the new font");
+    const reload = async () => {
+      await page.run("delete window.T; location.reload()").catch(() => {});
+      await page.wait("typeof T === 'undefined' && document.readyState === 'complete'");
+      await page.run(HELPERS);
+      await page.wait(`T.chip().startsWith("lite|")`);
+    };
+    const kept = async (f, style, why) => {
+      assert.equal(await font("src"), f, why);
+      await page.run(`T.click("#opts-btn")`);
+      assert.deepEqual(await page.run(`[document.getElementById("font").value, document.getElementById("style").value]`), [f === second ? "vscode" : "", style], why);
+      await page.run(`document.getElementById("opts").close("")`);
+    };
+    await option("style", "google");
+    await reload();          // at once
+    await kept(second, "google", "kept for the next visit");
+    assert.ok(await caretInView(), "also after a reload");
+    await page.run(`localStorage.setItem("cc.v1", ${JSON.stringify(project)})`);          // what another open tab does when it saves
+    await reload();
+    await kept(second, "google", "not undone by another tab");
+    await page.run(`T.click("#new-btn"); T.click("#ask-yes")`);
+    await state("/^Ready$/");
+    await reload();
+    await kept(second, "google", "a new project keeps both");
+    await option("font", "");
+    await option("style", "llvm");
+    await reload();
+    await kept(first, "llvm", "changed again");
+    await page.run(`localStorage.setItem("cc.options", '{"font":"x","style":"toString"}')`);
+    await reload();
+    await kept(first, "allman", "nonsense in the store falls back to the standard");
+    await page.run(`localStorage.setItem("cc.options", "nonsense")`);
+    await reload();
+    await kept(first, "allman", "also when it is not readable at all");
+    const bad = page.logs.filter((l) => /^(EXCEPTION|error)/.test(l) && !/favicon|cloudflareinsights|Executing inline script violates|\/u\/m\.js|ERR_BLOCKED_BY_CLIENT/.test(l));      // the blocked one is ours, see above
+    assert.deepEqual(bad, []);
+    console.log("[format] OK");
+    return true;
+  } catch (e) {
+    console.log(`[format] FAILED: ${e.message}`);
+    console.log("state:", await page.run("typeof T === 'object' ? T.state() : document.title").catch(() => "?"), page.logs.slice(-5));
+    return false;
+  } finally { await page.close().catch(() => {}); }
+}
+
 let ok = true;
 if (which === "gcc" || which === "all") ok = (await scenario("gcc", "", "gcc")) && ok;
 if (which === "lite" || which === "all") ok = (await scenario("lite", "?engine=lite", "lite")) && ok;
 if (which === "rough" || which === "all") ok = (await rough()) && ok;
 if (which === "theme" || which === "all") ok = (await theme()) && ok;
+if (which === "format" || which === "all") ok = (await formatting()) && ok;
 if (which === "history" || which === "all") {
   ok = (await history("history-gcc", "", "gcc")) && ok;
   ok = (await history("history-lite", "?engine=lite", "lite")) && ok;

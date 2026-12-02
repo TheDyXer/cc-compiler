@@ -39,6 +39,7 @@ like; to suggest a better shared set-up, change `contributor-setup/`.
 | `src/style.css`, `src/theme.css`, `src/theme.js` | Layout and looks; every colour, light and dark; which of the two |
 | `src/engine-gcc.js`, `src/mi.js`, `src/vm.js` | The real gcc and gdb; the reader for gdb's machine interface; booting Linux |
 | `src/engine-lite.js`, `vendor/cc-lite.js` | The fallback interpreter (a built file, its source is not in this repository) |
+| `src/format.js` | The Format button: clang-format, held to changing white space only |
 | `src/term.js`, `src/sw.js`, `src/examples.js` | Console text, service worker, the example programs |
 | `src/doc.html`, `docs/*.md`, `src/licenses.html` | The site's other pages |
 | `image/` | Builds the disk image (Alpine + gcc + gdb). Only needed to change what is inside it |
@@ -50,6 +51,7 @@ like; to suggest a better shared set-up, change `contributor-setup/`.
 ## How work goes
 
 1. **Pick** something in [ROADMAP.md](ROADMAP.md) that is not taken. Claim it with a draft pull request that names it.
+   Ideas of your own are welcome: open an issue first, and build it once the owner says yes.
 2. **Read before you write.** The plan of a stage holds measured findings; do not redo or contradict them unmeasured.
 3. **Ask when it is a matter of taste.** Anything visitors see that the roadmap does not settle: show a picture or
    a sketch in the pull request and wait for the owner's answer before building it.
@@ -69,6 +71,10 @@ like; to suggest a better shared set-up, change `contributor-setup/`.
 
 ## Rules of this code
 
+- **It stays a real compiler.** A change is only fine if the real GCC builds the program and the real GDB steps it. No
+  interpreter or simulator in JavaScript in their place, no canned step-by-step animation, and no feature that works only
+  in Lite: Lite is the fallback for browsers that cannot run GCC. Fixes to it are fine; a new feature starts with GCC.
+  Pull requests that turn the site into an interpreter page are closed.
 - **The real GCC and GDB decide.** Never guess what C or the debugger does; measure it in the guest.
 - **Both engines keep one contract** (top of `src/engine-gcc.js`). What Lite cannot do, it says in plain words.
 - **Plain ES modules, no framework, no bundler.** A new npm package needs the owner's OK. Pin exact versions.
@@ -100,6 +106,7 @@ like; to suggest a better shared set-up, change `contributor-setup/`.
   Visualize.
 - The Lite engine answers quick steps synchronously; long loops must yield to the page.
 - On Windows, Git Bash heredocs given by an agent may halve backslashes. Write C text with `\n` from a file.
+- Chrome's redo loses a line when a scripted replacement in a textarea ends in a newline (`formatFile` in `app.js`).
 - `tests/proj/bug.out` and line numbers in the tests belong to the "Find the bug" example; change them together.
 - Cloudflare caches `.bin` by default and nothing else of ours; hashed folders under `b/` may be kept for good.
 

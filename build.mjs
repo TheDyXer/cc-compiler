@@ -26,12 +26,20 @@ mkdirSync(site + "img", { recursive: true });
 // The page's own scripts and styles go into b/<id>/, where <id> is a hash of their content: index.html (never
 // cached) names the folder, everything inside may be kept for good. Without this, Cloudflare gives browsers
 // an hour to keep a .js file, and a visitor could run an old app.js against a new image for that hour.
-const PAGE = ["theme.css", "theme.js", "style.css", "app.js", "term.js", "mi.js", "engine-gcc.js", "engine-lite.js", "examples.js", "vm.js"];
+const PAGE = ["theme.css", "theme.js", "style.css", "app.js", "term.js", "format.js", "mi.js", "engine-gcc.js", "engine-lite.js", "examples.js", "vm.js"];
 if (LITE && existsSync(LITE)) { mkdirSync(root + "vendor", { recursive: true }); cpSync(LITE, root + "vendor/cc-lite.js"); }      // refresh the copy that travels with this project
+// clang-format for the Format button, in a folder of its own: a new page does not mean downloading it again. The .bin name: see above
+const cf = root + "node_modules/@wasm-fmt/clang-format/";
+const CF = { "clang-format.bin": "clang-format.wasm", "clang-format-web.js": "clang-format-web.js", "clang-format-binding.js": "clang-format-binding.js", "clang-format.js": "clang-format.js", "LICENSE.txt": "LICENSE" };
+const cfDir = `b/${Object.values(CF).reduce((h, f) => h.update(readFileSync(cf + f)), createHash("sha256")).digest("hex").slice(0, 10)}/`;
+mkdirSync(site + cfDir, { recursive: true });
+for (const [to, from] of Object.entries(CF)) cpSync(cf + from, site + cfDir + to);
+cpSync(root + "vendor/LICENSE-LLVM.txt", site + cfDir + "LICENSE-LLVM.txt");
+const cfVersion = JSON.parse(readFileSync(cf + "package.json", "utf8")).version;
 // the versions the page shows come from the image's package list (gcc-15.2.0-r5 -> 15.2.0), not from running the tools
 const packageList = readFileSync(root + "image/packages.txt", "utf8");
 const versionOf = (name) => { const m = new RegExp(`^${name}-(\\d[\\w.]*?)-r\\d+ `, "m").exec(packageList); if (!m) throw new Error(`image/packages.txt has no ${name}`); return m[1]; };
-const buildJs = `// written by build.mjs\nexport const IMAGE = ${JSON.stringify("/" + imgFile)};\nexport const UNKERNEL = ${JSON.stringify("/" + ukDir + "web.mjs")};\nexport const KERNEL = ${JSON.stringify("/" + kernelFile)};\nexport const VERSIONS = ${JSON.stringify([versionOf("gcc"), versionOf("gdb")])};\n`;
+const buildJs = `// written by build.mjs\nexport const IMAGE = ${JSON.stringify("/" + imgFile)};\nexport const UNKERNEL = ${JSON.stringify("/" + ukDir + "web.mjs")};\nexport const KERNEL = ${JSON.stringify("/" + kernelFile)};\nexport const VERSIONS = ${JSON.stringify([versionOf("gcc"), versionOf("gdb")])};\nexport const FORMATTER = ${JSON.stringify("/" + cfDir)};\n`;
 const parts = [...PAGE.map((f) => readFileSync(root + "src/" + f)), readFileSync(root + "vendor/cc-lite.js"), Buffer.from(buildJs)];
 const id = parts.reduce((h, p) => h.update(p), createHash("sha256")).digest("hex").slice(0, 10);
 const b = `b/${id}/`;
@@ -56,7 +64,7 @@ writeFileSync(site + imgFile, image);
 // licenses.html: the template plus what is really inside the image
 const packages = packageList.trim().split("\n").map((l) => /^(\S+) \S+ \{(\S+)\} \((.*)\)/.exec(l)).filter(Boolean);
 const rows = packages.map(([, pkg, origin, lic]) => `<tr><td><a href="https://pkgs.alpinelinux.org/packages?name=${encodeURIComponent(origin)}&branch=v3.24&arch=aarch64" rel="noopener">${esc(pkg)}</a></td><td>${esc(lic)}</td></tr>`).join("\n");
-writeFileSync(site + "licenses.html", page("licenses.html", ...THEME).replace("<!--PACKAGES-->", rows).replaceAll("@UNKERNEL@", version).replaceAll("@UKDIR@", ukDir).replaceAll("@COMMIT@", version.split("-").pop()));
+writeFileSync(site + "licenses.html", page("licenses.html", ...THEME).replace("<!--PACKAGES-->", rows).replaceAll("@UNKERNEL@", version).replaceAll("@UKDIR@", ukDir).replaceAll("@CF@", cfVersion).replaceAll("@CFDIR@", cfDir).replaceAll("@COMMIT@", version.split("-").pop()));
 // "How it works": docs/*.md is the one text. The repository shows it as Markdown, the site as these two pages.
 const REPO = "https://github.com/TheDyXer/cc-compiler";
 const DOCS = {

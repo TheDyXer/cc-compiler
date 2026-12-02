@@ -1,6 +1,6 @@
 # Plan: format, windows, memory, pointers
 
-Written 2026-12-02. Nothing of it is built. Numbers are measured on the real image under Node 24 on one Windows PC;
+Written 2026-12-02. [The same as a page with a mock-up](plan.html) (download it to see it). Stage 1 is built. Numbers are measured on the real image under Node 24 on one Windows PC;
 the working probes are in [`probes/`](probes) (`node docs/plans/probes/probe.mjs` runs them all and checks itself).
 
 ## The requests
@@ -17,22 +17,22 @@ the working probes are in [`probes/`](probes) (`node docs/plans/probes/probe.mjs
 | 9 | Pointers tab: click goes to the target; arrows in the code | 4 |
 | 10 | Font changer: current font, or VS Code's default | 1 |
 | 11 | Formatter (asked as Prettier; decided: clang-format) | 1 |
+| 12 | Optimise for mobile. No plan yet | 5 |
 
-Each stage: test version, the owner's OK, live. The Linux image does not change.
+Each stage: test version, the owner's OK, live. The Linux image does not change, except for C++ (stage 7). Stages 6 and 7
+and the points marked "idea" were ideas first; nothing about them is measured yet.
 
-## Stage 1: font and Format
+## Stage 1: font and Format (built)
 
-1. **First prove** that `@wasm-fmt/clang-format` (MIT, version 23.1.6 looked at; 2.57 MB, 1.08 MB compressed) runs under
-   the page's security policy. It has not run yet. If it cannot, stop and say so.
-2. Format button and Shift+Alt+F for the open file. One Ctrl+Z undoes it (`typeText`), breakpoints move with their
-   code, off while a program runs. Loaded on the first use only.
-3. Options: font (current `--mono`; or VS Code's: Consolas on Windows, Menlo on macOS, Droid Sans Mono on Linux) and
-   style (Allman as in Code::Blocks, K&R, LLVM, Google). The caret layer, the coloured layer and `charW` must use the
-   same font; measure `charW` again after a change.
-4. Put the wasm at `b/<hex hash of the file>/clang-format.bin`: the server's and the service worker's rules for `/b/`
-   already fit and Cloudflare caches `.bin`. Add it to `src/licenses.html` (package MIT, LLVM Apache-2.0 with exception).
+`src/format.js`, `formatFile()` and `setFont()` in `src/app.js`; tests in `tests/format.test.mjs` and
+`node tests/browser.mjs format`. What was found on the way:
 
-Done when a messy file formats to the expected text, prints the same output as before, and undo brings it back.
+- clang-format runs under the page's policy as it is: 26 ms to start, 34 ms for 4,000 lines. 23.1.1 is pinned; 23.1.6 was
+  one day old, with the same JavaScript.
+- It is 2.57 MB, about 1.08 MB compressed. nginx compresses it only when it is sent as `application/wasm`.
+- All styles keep the order of includes, comments and string literals as they are, so only white space changes. A result
+  that changes more is refused.
+- The example programs are already in the default style (Allman): the test keeps it so.
 
 ## Stage 2: windows
 
@@ -42,6 +42,7 @@ Done when a messy file formats to the expected text, prints the same output as b
 3. The layout is kept in the browser. A broken or old one falls back to the default. Reset layout in Options.
 4. A drag handle on the line-number column (keyboard too, as `#split` has). Both themes matched through `theme.css`.
 5. Moving and resizing also works with the keyboard.
+6. Idea: a panel in a browser window of its own. Not tried: the page is cross-origin isolated and its policy is strict.
 
 Done when drag, split, float, close, reopen and reload work, the old browser tests pass unchanged, and Lighthouse
 accessibility is still 100.
@@ -92,7 +93,28 @@ several files.
    end at the text they belong to and stay readable with many pointers; a target out of view or in another file needs
    a label, not an arrow into nothing. Sketch first.
 
+4. Idea: change bytes in the Memory tab by hand (through gdb, only while paused, never while looking back).
+5. Idea: draw lists and trees on the heap as boxes, from the same pointer snapshot. Sketch first, as for the arrows.
+
 Done when every kind of target has a test against what gdb itself says.
+
+## Stage 6: small ones
+
+Each is a pull request of its own.
+
+- **Cancel a Build.** Stop does nothing while gcc runs; `build()` in `src/engine-gcc.js` would have to keep its process.
+- **Format on save.** A choice in Options, off at first. Save file is the only "save" there is.
+- **More fonts.** Only fonts already on the visitor's computer: the page loads nothing from elsewhere.
+- **Docs for Visualize and looking back.** The Help has them; `docs/how-it-works.md` and `docs/internals.md` do not.
+
+## Stage 7: engine
+
+Each is a pull request of its own. Measure before building; say in the pull request what it costs a visitor.
+
+- **Keep one gdb alive between sessions.** Every Debug starts a new one (about 1.5 s).
+- **Several CPU cores.** unkernel can, `src/vm.js` boots one. Find out first whether one program gains anything.
+- **C++.** The image has no `g++`, so it changes and grows; only the owner publishes an image. File names, the Build
+  command, Format (`main.c` in `src/format.js`) and the examples know only C today.
 
 ## Measured
 

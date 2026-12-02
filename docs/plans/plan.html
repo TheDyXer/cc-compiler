@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cc.colombus.fun: plan for the 12 requests</title>
+<style>
+:root { color-scheme: light; --paper:#EEF1F4; --sheet:#FFF; --ink:#18222E; --muted:#5B6B7C; --rule:#D3DAE2; --band:#E3E8ED; --red:#D7263D; --yellow:#F5B700; --green:#158A56; --blue:#2458D6; --amber:#8A5A00; --wash:#FFF3B8; --onwash:#5C4500; --str:#0E7448; --num:#A12A8B; --con:#0F151C; --conbar:#17202A; --conink:#DCE3EA; --conmute:#9FB0C0; }
+@media (prefers-color-scheme: dark) { :root { color-scheme: dark; --paper:#10171F; --sheet:#17202A; --ink:#DCE3EA; --muted:#93A4B5; --rule:#2C3948; --band:#222D39; --red:#FF6E7C; --green:#35B77C; --blue:#83A9FF; --amber:#E9B44C; --wash:#43390F; --onwash:#FFDF7E; --str:#6FCF9F; --num:#E58AD3; --con:#0B1016; --conbar:#10171F; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 15.5px/1.6 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; }
+main { max-width: 960px; margin: 0 auto; padding: 32px 20px 80px; }
+h1 { margin: 0 0 6px; font: 600 27px/1.2 "Cascadia Mono",Consolas,monospace; letter-spacing: -.01em; }
+h2 { margin: 44px 0 10px; font-size: 20px; line-height: 1.3; }
+h3 { margin: 24px 0 4px; font-size: 16px; }
+p, ul, ol { margin: 8px 0; } ul, ol { padding-left: 22px; } li { margin: 4px 0; }
+.lead { color: var(--muted); margin: 0 0 20px; max-width: 70ch; }
+code { font: .88em "Cascadia Mono",Consolas,monospace; padding: 0 3px; border-radius: 3px; background: var(--band); overflow-wrap: anywhere; }
+.scroll { overflow-x: auto; border: 1px solid var(--rule); border-radius: 8px; margin: 12px 0; }
+table { width: 100%; border-collapse: collapse; background: var(--sheet); font-size: 14px; line-height: 1.5; min-width: 560px; }
+th, td { padding: 8px 12px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--rule); }
+tr:last-child td { border-bottom: 0; } th { background: var(--band); font-size: 12.5px; }
+td:first-child { white-space: nowrap; font-weight: 600; }
+.r { text-align: right; font-variant-numeric: tabular-nums; }
+.note { padding: 12px 16px; border: 1px solid var(--rule); border-radius: 8px; background: var(--sheet); margin: 12px 0; }
+.ask { background: var(--wash); color: var(--onwash); border-color: transparent; }
+.ask code { background: none; padding: 0; }
+.stage { padding: 4px 18px 12px; background: var(--sheet); border: 1px solid var(--rule); border-radius: 10px; margin: 14px 0; }
+.stage h3 { margin-top: 14px; font-size: 17px; }
+.meta { color: var(--muted); font-size: 13.5px; margin: 0 0 8px; }
+@media (max-width: 600px) { table { min-width: 0; font-size: 13.5px; } th, td { padding: 7px 9px; } }
+/* mock */
+.mock { overflow-x: auto; border: 1px solid var(--rule); border-radius: 10px; background: var(--sheet); margin: 12px 0 4px; }
+.m { min-width: 800px; display: grid; grid-template-columns: 1fr 262px; grid-template-rows: 300px 178px; font: 12px/18px "Cascadia Mono",Consolas,monospace; }
+.tabs { display: flex; gap: 2px; background: var(--paper); border-bottom: 1px solid var(--rule); padding: 4px 6px 0; font: 600 11px/1.3 "Segoe UI",system-ui,sans-serif; color: var(--muted); }
+.tabs b { padding: 5px 9px; border-radius: 6px 6px 0 0; font-weight: 600; } .tabs .on { background: var(--sheet); color: var(--ink); border: 1px solid var(--rule); border-bottom: 0; }
+.ed { position: relative; border-right: 5px solid var(--rule); overflow: hidden; } .side { grid-row: 1 / 3; grid-column: 2; overflow: hidden; }
+.code { position: relative; display: grid; grid-template-columns: 34px 1fr 116px; padding-top: 6px; }
+.code > div { white-space: pre; height: 18px; } .ln { text-align: right; padding-right: 10px; color: var(--muted); border-right: 1px solid var(--rule); } .c { padding-left: 10px; } .mem { color: var(--muted); font-size: 11px; text-align: right; padding-right: 10px; }
+.mem .bad, .bad { color: var(--red); } .k { color: var(--blue); } .s { color: var(--str); } .n { color: var(--num); }
+.pc { background: var(--wash); }
+.ed svg { position: absolute; left: 0; top: 0; pointer-events: none; }
+.bot { border-right: 5px solid var(--rule); border-top: 5px solid var(--rule); overflow: hidden; }
+.bot .tabs { background: var(--conbar); border: 0; color: #9FB0C0; } .bot .on { background: none; border: 0; border-bottom: 2px solid var(--yellow); border-radius: 0; color: #fff; }
+.kv { padding: 7px 12px 2px; color: var(--muted); } .kv b { color: var(--ink); }
+.t { display: grid; grid-template-columns: 1fr 66px 66px 56px 118px; padding: 1px 12px; border-top: 1px solid var(--rule); } .t span:nth-child(n+2):nth-child(-n+4) { text-align: right; } .t span:last-child { padding-left: 12px; }
+.p { padding: 5px 10px; border-bottom: 1px solid var(--rule); } .p small { display: block; color: var(--muted); font-size: 11px; line-height: 15px; } .p.sel { background: var(--band); }
+</style>
+</head>
+<body>
+<main>
+<h1>cc.colombus.fun: plan for the 12 requests</h1>
+<p class="lead">2 December 2026. All of it fits into the page as it is: the Linux image does not change and there is no new big download. The risky parts were tried on the real image first; the numbers below are measured, not guessed. Stage 1 is built.</p>
+
+<div class="note ask"><b>What counts:</b> ROADMAP.md says what is done, taken and free. memory-windows-format.md, next to this file, is the working version of this plan.</div>
+
+<h2>What it will look like</h2>
+<div class="mock"><div class="m">
+  <div class="ed">
+    <div class="tabs"><b class="on">main.c</b><b>+</b></div>
+    <div class="code">
+<div class="ln">15</div><div class="c">    <span class="k">int</span> a[<span class="n">4</span>] = {<span class="n">1</span>, <span class="n">2</span>, <span class="n">3</span>, <span class="n">4</span>};</div><div class="mem"></div>
+<div class="ln">16</div><div class="c">    <span class="k">int</span> *p = &amp;a[<span class="n">2</span>];</div><div class="mem"></div>
+<div class="ln">17</div><div class="c">    <span class="k">int</span> (*fp)(<span class="k">int</span>) = twice;</div><div class="mem"></div>
+<div class="ln">18</div><div class="c">    <span class="k">char</span> *s = strdup(<span class="s">"hello"</span>);</div><div class="mem">6 B | 6 B</div>
+<div class="ln">19</div><div class="c">    <span class="k">struct</span> node *list = NULL;</div><div class="mem"></div>
+<div class="ln">20</div><div class="c">    <span class="k">for</span> (<span class="k">int</span> i = <span class="n">0</span>; i &lt; <span class="n">3</span>; i++)</div><div class="mem"></div>
+<div class="ln">21</div><div class="c">        list = push(list, i);</div><div class="mem"></div>
+<div class="ln">22</div><div class="c">    <span class="k">int</span> *q = malloc(<span class="n">100</span>);</div><div class="mem"><span class="bad">100 B | 100 B</span></div>
+<div class="ln">23</div><div class="c">    q = &amp;g;</div><div class="mem"><span class="bad">last pointer gone</span></div>
+<div class="ln pc">24</div><div class="c pc">    free(s);</div><div class="mem pc"></div>
+<div class="ln">25</div><div class="c">    printf(<span class="s">"%d %d %d\n"</span>, *p, fp(<span class="n">3</span>), *q);</div><div class="mem"></div>
+<div class="ln">26</div><div class="c">    <span class="k">return</span> <span class="n">0</span>;</div><div class="mem"></div>
+    </div>
+  </div>
+  <div class="side">
+    <div class="tabs"><b>Watches</b><b class="on">Pointers</b><b>Call stack</b></div>
+    <div class="p sel">p <span class="k">int *</span><small>→ a[2], line 15</small></div>
+    <div class="p">fp <span class="k">int (*)(int)</span><small>→ twice(), line 11</small></div>
+    <div class="p">s <span class="k">char *</span><small>→ heap block, 6 B, from line 18</small></div>
+    <div class="p">list <span class="k">struct node *</span><small>→ heap block, 16 B, from line 7</small></div>
+    <div class="p">q <span class="k">int *</span><small>→ g, line 12</small></div>
+    <div class="p bad">NULL and dangling pointers are marked<small>click: the editor jumps to the line it points to</small></div>
+  </div>
+  <div class="bot">
+    <div class="tabs"><b>Console</b><b>Build messages</b><b class="on">Resources</b><b>Memory</b></div>
+    <div class="kv">Heap now <b>154 B</b> · peak <b>154 B</b> · total <b>154 B</b> · no pointer left <b class="bad">100 B</b></div>
+    <div class="t" style="color:var(--muted);border:0"><span>line</span><span>now</span><span>total</span><span>calls</span><span>state</span></div>
+    <div class="t"><span>main.c:7 push()</span><span>48 B</span><span>48 B</span><span>3</span><span>in use</span></div>
+    <div class="t"><span>main.c:18 main()</span><span>6 B</span><span>6 B</span><span>1</span><span>in use</span></div>
+    <div class="t bad"><span>main.c:22 main()</span><span>100 B</span><span>100 B</span><span>1</span><span>no pointer</span></div>
+  </div>
+</div></div>
+<p class="meta">Mock-up with the real data of a test program, stopped at line 24. Every tab can be dragged anywhere; the thick borders are drag handles. "Now | total" next to the code can be switched off. The arrows of request 9 are left out: their first sketch was rejected, a new one comes first.</p>
+
+<h2>The requests, and how they are read</h2>
+<div class="scroll"><table>
+<tr><th>#</th><th>Request</th><th>What gets built</th><th>Stage</th></tr>
+<tr><td>1</td><td>Resize option next to the lines</td><td>Drag handle on the right edge of the line-number column. Not confirmed</td><td class="r">2</td></tr>
+<tr><td>2, 3</td><td>Resize Watches, Call stack</td><td>Draggable borders around every panel</td><td class="r">2</td></tr>
+<tr><td>4</td><td>Move and resize every window</td><td>Full docking (decided): any side, as tabs, split, or floating. Remembered, with Reset layout</td><td class="r">2</td></tr>
+<tr><td>5</td><td>Resources tab next to Build messages</td><td>New tab, for Run, Debug and Visualize</td><td class="r">3</td></tr>
+<tr><td>6</td><td>Memory use per line: so far, and whole run</td><td>Table in Resources plus numbers next to the code (decided: both)</td><td class="r">3</td></tr>
+<tr><td>7</td><td>Memory address browser</td><td>Memory tab: bytes as hex and text, jump to an address or variable, map of stack / heap / globals / code</td><td class="r">4</td></tr>
+<tr><td>8</td><td>What was freed, what not, what is garbage</td><td>List of blocks: in use, freed, not freed, no pointer left. Click jumps to the malloc or the free. Also double free. Garbage = memory no pointer reaches any more <b>and</b> values never set (decided: both)</td><td class="r">3</td></tr>
+<tr><td>9</td><td>Pointers tab, arrows in the code</td><td>List of pointers with their targets, click to jump, arrows from a pointer to the line it points to</td><td class="r">4</td></tr>
+<tr><td>10</td><td>Font changer</td><td>Current font, or VS Code's default (Consolas on Windows, Menlo on Mac, Droid Sans Mono on Linux). Remembered</td><td class="r">1</td></tr>
+<tr><td>11</td><td>Prettier</td><td>Prettier cannot format C. Format button with <b>clang-format</b> instead (decided), about 1 MB on first use, with styles: Allman, K&amp;R, LLVM, Google</td><td class="r">1</td></tr>
+<tr><td>12</td><td>Optimise for mobile</td><td>No plan yet. Starts with a list of what is wrong on a real phone</td><td class="r">5</td></tr>
+</table></div>
+
+<h2>The order</h2>
+<p>Each stage ends with a test version, the owner's OK, then live. A later stage never blocks an earlier one from going live. Stage 5 (phones) has no plan yet.</p>
+
+<div class="stage"><h3>Stage 1: font and Format</h3><p class="meta">Built. Requests 10, 11.</p></div>
+
+<div class="stage"><h3>Stage 2: windows</h3><p class="meta">Large: it moves every panel of the page. Requests 1 to 4.</p>
+<ol>
+<li>Dockview (96 KB compressed) is loaded on desktop only. Panels: Editor, Watches, Call stack, Console, Build messages. Today's arrangement stays the default.</li>
+<li>Below 820 px (phones) nothing changes: the one-column page stays.</li>
+<li>Layout is saved in the browser. A broken or old saved layout falls back to the default instead of an empty page. Reset layout in Options.</li>
+<li>Line-number column gets its own handle. Both themes are matched. Panels can also be moved and resized with the keyboard, not only the mouse.</li>
+</ol>
+<p><b>Done when:</b> drag, split, float, close, reopen and reload all keep working, the old browser tests pass unchanged, and Lighthouse accessibility is still 100.</p></div>
+
+<div class="stage"><h3>Stage 3: Resources, freed and not freed</h3><p class="meta">Large. Requests 5, 6, 8.</p>
+<ol>
+<li><b>Heap tracker.</b> The page already links a small helper into every program. It also starts to record each <code>malloc</code>, <code>calloc</code>, <code>realloc</code>, <code>free</code>, <code>strdup</code> and relatives with the code address, into a shared file that survives a crash. <code>addr2line</code> (already in the image) turns addresses into lines.</li>
+<li><b>Resources tab.</b> Heap now, peak and total; per line now, total and calls. Stack use while paused. Process peak after Run.</li>
+<li><b>Block list.</b> In use, freed, not freed, no pointer left, double free. Click goes to the line.</li>
+<li><b>No pointer left.</b> At each stop, GDB's own Python checks which blocks no variable in scope can still reach. Visualize names the line where the last pointer went away.</li>
+<li><b>Values never set.</b> A separate quick gcc pass (<code>-O2</code> warnings plus <code>-fanalyzer</code>) that only runs while the tab is open. Shown as "gcc thinks", because it misses some and can be wrong.</li>
+<li>Looking back with the slider shows memory as it was at that step: each kept step only stores how far the log had got.</li>
+</ol>
+<p><b>Done when:</b> numbers match hand-counted test programs: lists, realloc, double free, a crash in the middle, recursion, several files.</p></div>
+
+<div class="stage"><h3>Stage 4: Memory browser and Pointers</h3><p class="meta">Medium. Requests 7, 9. Builds on stage 3's block list.</p>
+<ol>
+<li><b>Memory tab.</b> 16 bytes per row, hex and text. Go to an address, a variable or an expression. Variables and heap blocks are outlined; bytes changed since the last stop are red.</li>
+<li><b>Pointers tab.</b> Every pointer in scope, in all functions on the call stack, inside structs and arrays too. The target is named: variable, array element, heap block with its malloc line, function, NULL, dangling (freed memory, or a function that has returned).</li>
+<li><b>Arrows.</b> <b>The first sketch was rejected; a new one comes first.</b> From the pointer's line to the target's line, routed to the right of the code. The selected pointer is solid, the others are thin. A target in another file gets a small <code>→ week.c:12</code> label.</li>
+</ol>
+<p><b>Done when:</b> every target kind above has a test against what GDB itself says.</p></div>
+
+<h2>What was measured</h2>
+<div class="scroll"><table>
+<tr><th>Probe on the real image</th><th>Result</th></tr>
+<tr><td>Tracker cost</td><td>300,000 malloc + free: 0.22 s without, 0.26 s with</td></tr>
+<tr><td>Address to line</td><td>6 of 6 events got the right line</td></tr>
+<tr><td>Pointer snapshot</td><td>4 ms per stop (33 ms the first time)</td></tr>
+<tr><td>Read 4 KB of memory</td><td>2 ms</td></tr>
+<tr><td>Search for blocks no pointer reaches</td><td>8 to 36 ms for 21 blocks, 42 to 129 ms for 1,001, 0.26 to 0.75 s for 10,001. All counts right</td></tr>
+<tr><td>AddressSanitizer, Valgrind</td><td>Not in the image, and not needed</td></tr>
+</table></div>
+<p>The first two versions of the search were wrong: old values left on the stack, and heap blocks sharing a page with globals, made such blocks look reachable. The plan uses the third version, which counted every case correctly.</p>
+<p>A Visualize step takes about 63 ms today. The snapshot adds 4 ms, and the search depends on the number of blocks; above 2,000 blocks it only runs when you pause, not at every step.</p>
+
+<h2>Limits</h2>
+<ul>
+<li><b>Real compiler only.</b> Resources, Memory and Pointers need GCC and GDB. In the Lite interpreter these tabs say so (it has no malloc anyway).</li>
+<li><b>Run knows less than Debug.</b> After a plain Run you see what was never freed. The line where the last pointer went away needs Debug or Visualize.</li>
+<li><b>Looking back:</b> Resources and Pointers follow the slider; the raw bytes in Memory are only shown for now.</li>
+<li><b>Own code only.</b> Memory the C library takes for itself (an open file's buffer, for example) is not counted.</li>
+<li><b>Cap:</b> 200,000 heap events per run; after that the tab says the list is cut.</li>
+<li><b>Not tried yet:</b> Dockview has not run in this page.</li>
+</ul>
+
+<h2>Ideas</h2>
+<p>Ideas are open: anyone may propose one as an issue on GitHub. The earlier ones are in the plan now. Stage 2: panels in browser windows of their own. Stage 4: editing memory by hand, heap structures drawn as boxes. Stage 6, small ones: cancel a Build, format on save, more fonts, docs for Visualize. Stage 7, engine: one gdb kept between sessions, several CPU cores, C++.</p>
+</main>
+</body>
+</html>

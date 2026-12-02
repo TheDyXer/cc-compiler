@@ -20,12 +20,17 @@ index.html + b/<hash>/app.js      the page: editor, breakpoints, watches, call s
         |
         +-- engine-lite.js -> cc-lite.js: a small C interpreter, used when the browser cannot run the kernel
         |
+        +-- format.js -> clang-format, fetched the first time Format is pressed
+        |
         +-- sw.js  keeps the downloaded pieces of the image (256 KiB chunks) and the page for later visits and offline
 ```
 
 Both engines answer to the same contract (top of `src/engine-gcc.js`), so the page does not care which one runs.
 
 ## Contributing
+
+This is a compiler, not an interpreter page: a contribution is only fine if the real GCC and GDB keep doing the work
+(the rule is in [CONTRIBUTING.md](CONTRIBUTING.md#rules-of-this-code)).
 
 People and coding agents: start with [CONTRIBUTING.md](CONTRIBUTING.md) (set-up, rules, how to verify) and
 [ROADMAP.md](ROADMAP.md) (done, next, known bugs). `npm run agent-setup` gives a coding agent the same set-up.

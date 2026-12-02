@@ -62,7 +62,8 @@
         <button class="text" id="open-btn" title="Add .c and .h files from this computer">Open files…</button>
         <button class="text" id="save-btn" title="Download the file in the open tab">Save file</button>
         <select class="text" id="examples" aria-label="Load an example program" title="Load an example program"></select>
-        <button class="text" id="opts-btn" title="Options passed to gcc">Options</button>
+        <button class="text" id="format-btn" title="Tidy the spacing of the open file (Shift+Alt+F)">Format</button>
+        <button class="text" id="opts-btn" title="Font, format style, gcc options">Options</button>
         <input type="file" id="open-in" accept=".c,.h,.txt" multiple hidden>
       </div>
     </div>
@@ -123,7 +124,7 @@
     <li><b>Fix the code.</b> Press Stop, edit, then run again.</li>
   </ol>
   <h3>Your files</h3>
-  <p>Press New and paste the code, or use Open files. The + adds a file, a double-click on a tab renames it. Every .c file is compiled; a .h file is used where a <code>#include "name.h"</code> names it. Your work is kept in this browser and is never uploaded.</p>
+  <p>Press New and paste the code, or use Open files. The + adds a file, a double-click on a tab renames it. Every .c file is compiled; a .h file is used where a <code>#include "name.h"</code> names it. Format (Shift+Alt+F) tidies the spacing of the open file and changes nothing else; its style and the font are in Options. Your work is kept in this browser and is never uploaded.</p>
   <h3>What runs here</h3>
   <p>The real <b>GCC</b> compiler and the real <b>GDB</b> debugger, the tools behind Code::Blocks. They run on a small Linux inside this tab (<a href="https://github.com/pithings/unkernel" rel="noopener">unkernel</a>, WebAssembly), so there is no server that sees your code. The first visit downloads about 25 MB; after that it starts in a second. The keys are the ones of Code::Blocks.</p>
   <h3>Different from a Windows PC</h3>
@@ -137,14 +138,28 @@
   <form method="dialog"><button class="key">Close</button></form>
 </dialog>
 <dialog id="opts" aria-labelledby="opts-title">
-  <h2 id="opts-title">Compiler options</h2>
-  <p>These go to <code>gcc</code> with every Build, before the file names. <code>-g -O0</code> are always there, so the debugger can follow the code line by line.</p>
+  <h2 id="opts-title">Options</h2>
   <form method="dialog">
+    <label for="font">Font of the code</label>
+    <select id="font">
+      <option value="">Standard (Cascadia Mono, if installed)</option>
+      <option value="vscode">Visual Studio Code's default</option>
+    </select>
+    <label for="style">Style of the Format button</label>
+    <select id="style">
+      <option value="allman">Allman (as in Code::Blocks)</option>
+      <option value="knr">K&amp;R (brace at the end of the line)</option>
+      <option value="llvm">LLVM (2 spaces, 80 columns)</option>
+      <option value="google">Google (2 spaces, 80 columns)</option>
+    </select>
+    <div id="gcc-opts">
     <label for="flags">gcc options</label>
     <input id="flags" spellcheck="false" autocomplete="off" autocapitalize="off">
+    <p class="fine">These go to <code>gcc</code> with every Build, before the file names. <code>-g -O0</code> are always there, so the debugger can follow the code line by line.</p>
     <p class="fine">The default makes gcc 15 accept what the gcc of a school PC accepts: <code>-std=gnu17</code> (not C23), <code>-fpermissive</code> (old habits like <code>main()</code> are warnings, not errors), <code>-fsigned-char</code> (<code>char</code> is signed, as on a PC). Try <code>-Wextra</code>, <code>-std=c23</code> or <code>-Werror</code>.</p>
+    </div>
     <div class="row-end">
-      <button class="text" type="button" id="flags-default">Back to the default</button>
+      <button class="text" type="button" id="flags-default">Default gcc options</button>
       <button class="text" value="">Cancel</button>
       <button class="key go" value="save">Save</button>
     </div>

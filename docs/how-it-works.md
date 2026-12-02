@@ -166,8 +166,8 @@ what arrives into pieces of 256 KB, stores them, and answers later requests from
 the page, its scripts and the kernel.
 
 So after one visit the site works without a network for everything you used before. The Help has a button, "Keep
-everything for offline use", that fetches the rest of the image (80 MB in all), so that every header and tool
-works offline too.
+everything for offline use", that fetches the rest of the image (80 MB in all) and the formatter, so that every header and
+tool works offline too.
 
 ## 7. When the real compiler cannot run
 
@@ -228,6 +228,7 @@ goes to an outside company. The page loads nothing from other sites.
 | File | What it holds |
 | --- | --- |
 | [`src/app.js`](../src/app.js) | The page: editor, tabs, breakpoints, panels, console, keys |
+| [`src/format.js`](../src/format.js) | The Format button: clang-format, fetched on the first use |
 | [`src/engine-gcc.js`](../src/engine-gcc.js) | Build with gcc, Run on a terminal, Debug with gdb |
 | [`src/mi.js`](../src/mi.js) | Reader for GDB's machine interface |
 | [`src/term.js`](../src/term.js) | Terminal bytes to console text |

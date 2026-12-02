@@ -4,6 +4,7 @@ import { TermBuffer } from "./term.js";
 import { LiteEngine, LITE_LIMITS } from "./engine-lite.js";
 import { DEFAULT_FLAGS } from "./engine-gcc.js";
 import { EXAMPLES } from "./examples.js";
+import { STYLES, sameCode, follow, load as loadFormatter, format } from "./format.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -11,6 +12,7 @@ const STORE = "cc.v1";
 const LINE = 21;                 // height of one editor line in px; the CSS has the same number as --lh
 const HELLO = '#include <stdio.h>\n\nint main(void)\n{\n    printf("Hello!\\n");\n    return 0;\n}\n';
 const FIRST = EXAMPLES[0].files;
+const lineStart = (s, line) => { let a = 0; for (let k = 1; k < line; k++) { const n = s.indexOf("\n", a); if (n < 0) break; a = n + 1; } return a; };
 const countLines = (s) => { let n = 1; for (let i = s.indexOf("\n"); i >= 0; i = s.indexOf("\n", i + 1)) n++; return n; };
 
 // ---------- state ----------
@@ -60,6 +62,13 @@ function load() {
   } catch (e) { /* nothing stored, or storage is switched off: start with the example */ }
   return fresh(FIRST);
 }
+// font and format style are kept apart from the project: another open tab that saves its own does not bring the old ones back
+const look = { font: "", style: "allman" };
+try {
+  const o = JSON.parse(localStorage.getItem("cc.options")) || {};
+  if (o.font === "vscode") look.font = o.font;
+  if (Object.keys(STYLES).includes(o.style)) look.style = o.style;
+} catch (e) { /* nothing readable stored: the standard ones */ }
 let saveTimer = 0;
 function save() {
   clearTimeout(saveTimer);
@@ -90,7 +99,7 @@ function renderTabs() {
     `<div class="tab${i === st.cur ? " on" : ""}" role="tab" aria-selected="${i === st.cur}" tabindex="0" data-i="${i}" title="Double-click to rename">` +
     `<span class="nm">${esc(f.name)}</span>` +
     (st.files.length > 1 ? `<button class="tx" data-close="${i}" aria-label="Delete ${esc(f.name)}" title="Delete this file"${lock}>×</button>` : "") + "</div>").join("");
-  for (const id of ["add", "new-btn", "open-btn", "examples", "opts-btn"]) $(id).disabled = active;
+  for (const id of ["add", "new-btn", "open-btn", "examples", "format-btn", "opts-btn"]) $(id).disabled = active;
 }
 function openFile(i) {
   if (i === st.cur) return;
@@ -251,10 +260,7 @@ function goTo(name, line, select) {
   reveal(line);
   placeMark();
   if (select) {            // show the line of a build message by selecting it
-    const ta = $("src"), text = ta.value;
-    let a = 0;
-    for (let k = 1; k < line; k++) { const n = text.indexOf("\n", a); if (n < 0) break; a = n + 1; }
-    const b = text.indexOf("\n", a);
+    const ta = $("src"), text = ta.value, a = lineStart(text, line), b = text.indexOf("\n", a);
     ta.focus({ preventScroll: true });
     ta.setSelectionRange(a, b < 0 ? text.length : b);
   }
@@ -268,12 +274,18 @@ function followCaret() {
   if (x - 3 * charW < ed.scrollLeft + gw) ed.scrollLeft = Math.max(0, x - gw - 6 * charW);
   else if (x + 3 * charW > ed.scrollLeft + ed.clientWidth) ed.scrollLeft = x + 6 * charW - ed.clientWidth;
 }
-$("src").addEventListener("input", () => {
+$("src").addEventListener("input", (e) => {
   forget();                // the kept stops belong to the code as it was
   const ta = $("src"), f = file(), n = countLines(ta.value), delta = n - lines;
-  if (delta) {             // lines were added or removed: breakpoints below move along with their code
-    const caret = countLines(ta.value.slice(0, ta.selectionStart)), seen = new Set();
-    for (const b of st.bps) if (b.file === f.name && b.line > (delta > 0 ? caret - delta : caret)) b.line = Math.max(b.line + delta, caret);
+  let to = null;           // breakpoints move along with their code
+  if ((formatting || /^history/.test(e.inputType)) && sameCode(f.text, ta.value)) to = (line) => countLines(ta.value.slice(0, follow(f.text, ta.value, lineStart(f.text, line))));
+  else if (delta) {        // lines were added or removed at the caret: the ones below move
+    const caret = countLines(ta.value.slice(0, ta.selectionStart));
+    to = (line) => line > (delta > 0 ? caret - delta : caret) ? Math.max(line + delta, caret) : line;
+  }
+  if (to) {
+    const seen = new Set();
+    for (const b of st.bps) if (b.file === f.name) b.line = to(b.line);
     st.bps = st.bps.filter((b) => { const k = b.file + ":" + b.line; if (seen.has(k)) return false; seen.add(k); return true; });
   }
   f.text = ta.value; lines = n;
@@ -298,6 +310,32 @@ $("src").addEventListener("keydown", (e) => {
   }
   tabOut = false;
 });
+let formatting = false;          // the change the editor reports is the Format button's
+async function formatFile() {
+  const f = file(), ta = $("src"), from = ta.value;
+  if (active || working) return;
+  if (!/\.[ch]$/i.test(f.name)) { setState("Format is for .c and .h files", "err"); return; }
+  let clang, to;
+  setState("Loading the formatter", "wait");
+  try { clang = await loadFormatter(); } catch (e) { setState(`The formatter could not be loaded: ${e.message}`, "err"); return; }
+  if (active || working) return;          // the download may take a while: a program was started,
+  if (file() !== f || ta.value !== from) { setState("Ready"); return; }          // or the user went on to something else
+  try { to = format(clang, from, look.style); } catch (e) { setState(`Not formatted: ${e.message}`, "err"); return; }
+  if (to === from) { setState(`${f.name} is already formatted`); return; }
+  const caret = follow(from, to, ta.selectionStart), top = $("ed").scrollTop;
+  let same = 0;            // the end both texts share is left alone: Chrome's redo loses a line when the replaced text ends in a newline
+  while (same < Math.min(from.length, to.length) - 1 && from[from.length - 1 - same] === to[to.length - 1 - same]) same++;
+  formatting = true;
+  ta.focus({ preventScroll: true });
+  ta.setSelectionRange(0, from.length - same);
+  typeText(to.slice(0, to.length - same));          // as if typed, so one undo brings the old text back
+  formatting = false;
+  ta.setSelectionRange(caret, caret);
+  $("ed").scrollTop = top; $("ed").scrollLeft = 0;
+  followCaret();
+  setState(`${f.name} formatted. Ctrl+Z undoes it`);
+}
+$("format-btn").addEventListener("click", formatFile);
 $("src").addEventListener("keyup", (e) => { if (/^(Arrow|Page|Home|End)/.test(e.key)) followCaret(); });
 // gdb stops a running program to place a breakpoint and then lets it run on, which would skip what Visualize keeps
 function pushBreakpoints() {
@@ -643,6 +681,7 @@ async function inspect() {
 $("keys").addEventListener("click", (e) => { const b = e.target.closest("[data-act]"); if (b && !b.disabled) act(b.dataset.act); });
 const SHORTCUTS = { F8: "debug", "Shift+F8": "stop", F7: "next", "Shift+F7": "step", "Ctrl+F7": "out", F9: "run", "Ctrl+F9": "build", F5: "bp" };
 document.addEventListener("keydown", (e) => {
+  if (e.shiftKey && e.altKey && !e.ctrlKey && !e.metaKey && e.code === "KeyF" && !document.querySelector("dialog[open]")) { e.preventDefault(); formatFile(); return; }
   const a = SHORTCUTS[(e.ctrlKey ? "Ctrl+" : "") + (e.shiftKey ? "Shift+" : "") + e.key];
   if (!a || e.altKey || e.metaKey || document.querySelector("dialog[open]")) return;
   e.preventDefault();
@@ -823,14 +862,27 @@ $("split").addEventListener("keydown", (e) => {
 $("help-btn").addEventListener("click", () => $("help").showModal());
 $("engine").addEventListener("click", () => $("help").showModal());
 $("limits").textContent = LITE_LIMITS;
-$("opts-btn").addEventListener("click", () => { $("flags").value = st.flags; $("opts").showModal(); });
+$("opts-btn").addEventListener("click", () => { $("flags").value = st.flags; for (const id of ["font", "style"]) $(id).value = look[id]; $("opts").showModal(); });
 $("flags-default").addEventListener("click", () => { $("flags").value = DEFAULT_FLAGS; });
 $("opts").addEventListener("close", () => {
   if ($("opts").returnValue !== "save") return;
-  st.flags = $("flags").value.trim();
-  save();
-  setState("Compiler options saved. They are used from the next Build");
+  const flags = $("flags").value.trim(), changed = flags !== st.flags;
+  st.flags = flags;
+  for (const id of ["font", "style"]) look[id] = $(id).value;
+  try { localStorage.setItem("cc.options", JSON.stringify(look)); } catch (e) { /* storage full or off: they hold for this visit */ }
+  setFont(); save();
+  setState("Options saved" + (changed ? ". The gcc options are used from the next Build" : ""));
 });
+// the width of a character is what followCaret() counts in, so it is measured again with every font
+function setFont() {
+  document.documentElement.dataset.font = look.font;
+  const probe = document.createElement("span");
+  probe.textContent = "M".repeat(40);
+  probe.style.cssText = "position:absolute;visibility:hidden;white-space:pre";
+  $("hl").append(probe);
+  charW = probe.getBoundingClientRect().width / 40 || 8;
+  probe.remove();
+}
 
 // "Keep everything for offline use": the service worker fetches the rest of the disk image and reports back.
 // Says how it goes through say(), and tells whether it worked.
@@ -841,6 +893,7 @@ async function keepAll(say) {
     const { IMAGE } = await import("./build.js");
     const size = +/\/(\d+)$/.exec((await fetch(IMAGE, { headers: { Range: "bytes=0-0" } })).headers.get("Content-Range") || "")?.[1];
     await fetch(new URL("./cc-lite.js", import.meta.url)).catch(() => {});       // the fallback engine, for a browser that needs it
+    await loadFormatter().catch(() => {});
     await new Promise((ok, bad) => {
       const on = (e) => {
         const m = e.data || {};
@@ -862,12 +915,7 @@ $("offline-btn").addEventListener("click", async () => {
 });
 
 // ---------- start ----------
-const probe = document.createElement("span");
-probe.textContent = "M".repeat(40);
-probe.style.cssText = "position:absolute;visibility:hidden;white-space:pre";
-$("hl").append(probe);
-charW = probe.getBoundingClientRect().width / 40 || 8;
-probe.remove();
+setFont();
 setBottom(st.bottom);
 loadEditor(); renderBuild(); refresh();
 setState("Ready. Press Run (F9), or click a line number and press Debug (F8)");

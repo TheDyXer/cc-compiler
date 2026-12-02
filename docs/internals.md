@@ -253,11 +253,20 @@ None of it touches the page, so the same file runs under Node in the tests.
   per line; a click toggles a breakpoint.
 - **Breakpoints follow their code.** When lines are added or removed above a breakpoint, its line number moves by
   the same amount.
+- **Format** ([`src/format.js`](../src/format.js)) runs clang-format on the open file. The result is taken only if it
+  differs from the text in white space alone (a `\` at a line end counts as white space). So a place in the old text
+  is found in the new one by counting the other characters before it; breakpoints and the caret move that way, also
+  on undo and redo. The text goes in like typed text, so one undo brings the old one back.
+- **The font** is the CSS variable `--mono`. The width of one character is measured again after a change, because the
+  page works out with it where the caret is.
 - **State** is one JSON object in `localStorage` under the key `cc.v1`, written 250 ms after the last change:
 
 ```
 { files: [{ name, text }], cur, bps: [{ file, line }], watches: ["t[i]"], flags, bottom }
 ```
+
+  The font and the format style are apart from it, under `cc.options`, written at once: a second open tab saves its own
+  project over this one, and must not bring the old font back.
 
 - **Changed values in red.** The page keeps the values of the previous stop and of this one, keyed by their path in
   the tree, and marks the ones that differ.
@@ -327,7 +336,8 @@ body is split with `tee()`: one branch streams to the page as it arrives, the ot
 stored. Only whole chunks are stored. Chunks of an image that is no longer the site's are deleted.
 
 **"Keep everything for offline use"** is a message from the page, `{ type: "keep-all", path, size }`. The worker
-fetches the missing parts in steps of 4 MiB and posts progress back.
+fetches the missing parts in steps of 4 MiB and posts progress back. The page itself loads the formatter, which puts
+it into the store too.
 
 ## 13. The site build and its addresses
 
@@ -336,7 +346,7 @@ fetches the missing parts in steps of 4 MiB and posts progress back.
 | Address | Content | Caching |
 | --- | --- | --- |
 | `/index.html`, `/sw.js`, `/version.json` | The page shell, the worker, what is live | Always checked |
-| `/b/HASH/` | The page's scripts and styles; HASH is over their content | For good |
+| `/b/HASH/` | The page's scripts and styles; HASH is over their content. clang-format has a folder of its own | For good |
 | `/img/cc-HASH.bin` | The disk image; HASH is over its bytes | For good |
 | `/vendor/unkernel-VERSION/` | unkernel's loader and `kernel.bin` (the WebAssembly kernel) | For good |
 
@@ -347,7 +357,7 @@ service worker leaves them alone. The page reports clicks on Build, Run and Debu
 [`src/app.js`](../src/app.js); where the script is missing (a copy of the site, a blocker, offline) nothing happens.
 
 `index.html` is rewritten to point into `/b/HASH/`, so a visitor can never run an old script against a new image.
-The two big files end in `.bin` because Cloudflare keeps that extension at its edge by default. The pages you are
+The big files end in `.bin` because Cloudflare keeps that extension at its edge by default. The pages you are
 reading are made by the same build from `docs/*.md` ([`tools/md.mjs`](../tools/md.mjs)).
 
 ## 14. The fallback interpreter
