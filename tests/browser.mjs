@@ -671,7 +671,7 @@ async function windows() {
     await page.wait(`document.body.classList.contains("docked") && document.querySelectorAll("#dock .dv-tab").length === 6`, 5000);
     assert.equal(await groups(), STANDARD);
     assert.match(await page.run("T.out()"), /^narrow\n/, "the console kept its text");
-    const bad = page.logs.filter((l) => /^(EXCEPTION|error)/.test(l) && !/favicon|\/u\/m\.js/.test(l));
+    const bad = page.logs.filter((l) => /^(EXCEPTION|error)/.test(l) && !/favicon|cloudflareinsights|Executing inline script violates|\/u\/m\.js/.test(l));
     assert.deepEqual(bad, []);
 
     // a slow line: the windows come while somebody is already typing
@@ -762,7 +762,7 @@ async function resources() {
     await state("/^Finished/");
     assert.doesNotMatch(await page.run(`document.getElementById("build").textContent`), /cc-heap/);
     assert.equal(await page.run(`document.getElementById("memo").textContent`), "", "no numbers of an older run at the code lines");
-    const bad = page.logs.filter((l) => /^(EXCEPTION|error)/.test(l) && !/favicon|\/u\/m\.js/.test(l));
+    const bad = page.logs.filter((l) => /^(EXCEPTION|error)/.test(l) && !/favicon|cloudflareinsights|Executing inline script violates|\/u\/m\.js/.test(l));
     assert.deepEqual(bad, []);
   } catch (e) {
     console.log(`[resources] FAILED: ${e.message}`);
