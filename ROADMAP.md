@@ -26,6 +26,7 @@ The stages can be done in any order, except that 4 builds on 3.
 | 2 | Windows: resize every panel and the line-number column; drag, split, stack and float panels (Dockview) | large | free |
 | 3 | Resources tab: memory per line (now and whole run), in a table and next to the code; what was freed, what was not, what no pointer reaches any more; values never set | large | free |
 | 4 | Memory tab (browse addresses). Pointers tab with arrows in the code | medium | free |
+| 5 | Phones: optimise the site for mobile. Today there is a one-column page below 820 px that has never been tried on a real phone. Not in the plan file yet: start with a list of what is wrong on a real phone | not estimated | free |
 
 **Open questions, owner decides before the part is built:**
 
