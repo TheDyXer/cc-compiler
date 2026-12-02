@@ -553,6 +553,103 @@ async function offline() {
   } finally { await page.close().catch(() => {}); }
 }
 
+// Windows on a wide screen (Dockview): drag, keep after a reload, close and open again, reset, keyboard; the
+// one-column page below 821 px gets every part back
+async function windows() {
+  const page = await openPage(base + "?engine=lite");
+  const log = (m) => console.log(`[windows] ${m}`);
+  const groups = () => page.run(`[...document.querySelectorAll("#dock .dv-groupview")].map((g) => [...g.querySelectorAll(".dv-tab")].map((t) => t.dataset.tabPanelId).join("+")).sort().join(" | ")`);
+  const STANDARD = "console+build | editor | stack | watches";
+  const key = async (k, code, modifiers = 0) => { for (const type of ["rawKeyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: code, modifiers }); };
+  const width = (sel) => page.run(`document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect().width`);
+  // a drag as the browser sends it: Dockview reads the events, not the mouse
+  const drag = (from, to) => page.run(`(() => {
+    const a = document.querySelector(${JSON.stringify(from)}), b = document.querySelector(${JSON.stringify(to)}), r = b.getBoundingClientRect(), dataTransfer = new DataTransfer();
+    const ev = (el, type) => el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 }));
+    ev(a, "dragstart"); ev(b, "dragenter"); ev(b, "dragover"); ev(b, "drop"); ev(a, "dragend");
+  })()`);
+  try {
+    await page.wait("document.readyState === 'complete'");
+    await page.run(HELPERS);
+    await page.wait(`document.body.classList.contains("docked") && document.querySelectorAll("#dock .dv-tab").length === 5`, 20000);
+    assert.equal(await groups(), STANDARD);
+    assert.ok(await width('.dv-tab[data-tab-panel-id="watches"]') > 0);
+    await page.shot(`${shots}windows-1-standard.png`);
+
+    await drag('.dv-tab[data-tab-panel-id="watches"]', "#out");
+    assert.equal(await groups(), "console+build+watches | editor | stack");
+    await page.wait(`/"watches"/.test(JSON.stringify(JSON.parse(localStorage.getItem("cc.v1")).layout.dock.grid))`, 3000);      // saved a moment later
+    await page.send("Page.reload");
+    await page.wait(`document.readyState === "complete" && document.querySelectorAll("#dock .dv-tab").length === 5`, 20000);
+    await page.run(HELPERS);
+    assert.equal(await groups(), "console+build+watches | editor | stack", "the layout outlives a reload");
+    log("drag and reload: " + (await groups()));
+
+    // closed windows keep their parts in the page; a failed build opens the build messages again
+    await page.run(`T.click("#wins-btn")`);
+    await page.run(`for (const id of ["watches", "build"]) document.querySelector('[data-win="' + id + '"]').click()`);
+    assert.equal(await groups(), "console | editor | stack");
+    assert.ok(await page.run(`!!document.getElementById("watch-in") && !!document.getElementById("build")`));
+    await page.run(`document.getElementById("wins").close(); T.setCode("int main(void)\\n{\\n    return 0\\n}\\n")`);
+    await page.run(`T.key("F9", { ctrlKey: true })`);
+    await page.wait(`/^Build failed/.test(T.state())`, 15000);
+    assert.equal(await groups(), "console+build | editor | stack");
+    assert.equal(await page.run(`document.querySelector('.dv-tab[data-tab-panel-id="build"]').getAttribute("aria-selected")`), "true");
+    assert.match(await page.run(`document.querySelector('.dv-tab[data-tab-panel-id="build"]').textContent`), /^Build messages \(1\)/);
+    await page.run(`T.click("#wins-btn"); document.querySelector('[data-win="watches"]').click(); T.click("#wins-reset")`);
+    assert.equal(await groups(), STANDARD);
+
+    // the keyboard on a window's tab: Shift+arrow resizes, Ctrl+Shift+arrow moves
+    const w0 = await width('[data-tab-panel-id="watches"]');
+    const gw = () => page.run(`document.querySelector('.dv-tab[data-tab-panel-id="watches"]').closest(".dv-groupview").getBoundingClientRect().width`);
+    const g0 = await gw();
+    await page.run(`document.querySelector('.dv-tab[data-tab-panel-id="watches"]').focus()`);
+    await key("ArrowLeft", 37, 8);
+    assert.ok(w0 > 0 && (await gw()) < g0, `Shift+Left makes Watches narrower: ${g0} -> ${await gw()}`);
+    await key("ArrowDown", 40, 10);
+    assert.equal(await groups(), "console+build | editor | stack+watches");
+    await page.wait(`document.activeElement.dataset.tabPanelId === "watches"`, 2000);
+    await key("ArrowUp", 38, 10);
+    assert.equal(await groups(), STANDARD, "Ctrl+Shift+Up splits it off again");
+
+    // Shift and a press on a tab: the window floats, with its content, and comes back with Put every window back
+    const [tx, ty] = await page.run(`(() => { const r = document.querySelector('.dv-tab[data-tab-panel-id="stack"]').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+    for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x: tx, y: ty, button: "left", clickCount: 1, modifiers: 8 });
+    await page.wait(`(() => { const s = document.getElementById("stack"); return !!s.closest(".dv-resize-container") && s.offsetHeight > 0; })()`, 3000);
+    await page.shot(`${shots}windows-2-float.png`);
+    await page.run(`T.click("#wins-btn"); T.click("#wins-reset")`);
+    assert.equal(await page.run(`!!document.getElementById("stack").closest(".dv-resize-container")`), false);
+
+    // the width of the line numbers
+    const n0 = await width("#gut");
+    await page.run(`document.getElementById("gut-grip").focus()`);
+    await key("ArrowRight", 39); await key("ArrowRight", 39);
+    assert.equal(await width("#gut"), n0 + 16);
+
+    // a phone: the one-column page, every part where index.html has it; then wide again
+    await page.size(390, 844, true);
+    await page.wait(`!document.body.classList.contains("docked")`, 3000);
+    assert.deepEqual(await page.run(`[document.querySelector(".editor-pane").parentElement.id, [...document.querySelector(".side").children].map((c) => c.id).join(" "), [...document.querySelectorAll(".bottom > [role=tabpanel]")].map((c) => c.id).join(" "), document.querySelectorAll(".bottom > [role=tabpanel]:not([hidden])").length, document.getElementById("wins-btn").hidden]`),
+      ["app", "watch-panel stack-panel", "console build", 1, true]);
+    await page.run(`T.setCode("#include <stdio.h>\\nint main(void)\\n{\\n    printf(\\"narrow\\\\n\\");\\n    return 0;\\n}\\n"); T.key("F9")`);
+    await page.wait(`/^narrow\\n/.test(T.out())`, 15000);
+    await page.shot(`${shots}windows-3-phone.png`);
+    await page.send("Emulation.clearDeviceMetricsOverride");
+    await page.wait(`document.body.classList.contains("docked") && document.querySelectorAll("#dock .dv-tab").length === 5`, 5000);
+    assert.equal(await groups(), STANDARD);
+    assert.match(await page.run("T.out()"), /^narrow\n/, "the console kept its text");
+    const bad = page.logs.filter((l) => /^(EXCEPTION|error)/.test(l) && !/favicon|\/u\/m\.js/.test(l));
+    assert.deepEqual(bad, []);
+    log("OK");
+    return true;
+  } catch (e) {
+    console.log(`[windows] FAILED: ${e.message}`);
+    console.log(page.logs.slice(-12).join("\n"));
+    await page.shot(`${shots}windows-FAILED.png`).catch(() => {});
+    return false;
+  } finally { await page.close().catch(() => {}); }
+}
+
 // dark mode: follows the system, the button overrides it and is remembered on every page, and text stays readable
 async function theme() {
   const page = await openPage(base + "?engine=lite");
@@ -849,6 +946,7 @@ if (which === "rough" || which === "all") ok = (await rough()) && ok;
 if (which === "theme" || which === "all") ok = (await theme()) && ok;
 if (which === "format" || which === "all") ok = (await formatting()) && ok;
 if (which === "details" || which === "all") ok = (await details()) && ok;
+if (which === "windows" || which === "all") ok = (await windows()) && ok;
 if (which === "history" || which === "all") {
   ok = (await history("history-gcc", "", "gcc")) && ok;
   ok = (await history("history-lite", "?engine=lite", "lite")) && ok;

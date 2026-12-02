@@ -233,6 +233,7 @@ goes to an outside company. The page loads nothing from other sites.
 | [`src/mi.js`](../src/mi.js) | Reader for GDB's machine interface |
 | [`src/term.js`](../src/term.js) | Terminal bytes to console text |
 | [`src/vm.js`](../src/vm.js) | Boots the kernel and puts the gcc engine on it |
+| [`src/dock.js`](../src/dock.js) | On a wide screen, the windows you can drag, stack, split, float and resize ([Dockview](https://github.com/dockview/dockview)) |
 | [`src/engine-lite.js`](../src/engine-lite.js), [`vendor/cc-lite.js`](../vendor/cc-lite.js) | The fallback interpreter and its adapter |
 | [`src/sw.js`](../src/sw.js) | The service worker |
 | [`image/build.mjs`](../image/build.mjs) | Builds the disk image |

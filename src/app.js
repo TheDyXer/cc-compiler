@@ -5,6 +5,7 @@ import { LiteEngine, LITE_LIMITS } from "./engine-lite.js";
 import { DEFAULT_FLAGS } from "./engine-gcc.js";
 import { EXAMPLES } from "./examples.js";
 import { STYLES, sameCode, follow, load as loadFormatter, format } from "./format.js";
+import { startDock, TITLES } from "./dock.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -15,6 +16,7 @@ const LINE = 21;                 // height of one editor line in px; the CSS has
 const HELLO = '#include <stdio.h>\n\nint main(void)\n{\n    printf("Hello!\\n");\n    return 0;\n}\n';
 const FIRST = EXAMPLES[0].files;
 const lineStart = (s, line) => { let a = 0; for (let k = 1; k < line; k++) { const n = s.indexOf("\n", a); if (n < 0) break; a = n + 1; } return a; };
+const GUT = [44, 200];           // the line-number column: narrowest and widest, px
 const countLines = (s) => { let n = 1; for (let i = s.indexOf("\n"); i >= 0; i = s.indexOf("\n", i + 1)) n++; return n; };
 
 // ---------- state ----------
@@ -47,7 +49,7 @@ let rec = 0;                     // steps Visualize may still keep; 0 = not reco
 let turn = 0;                    // when Visualize last let the page draw (performance.now())
 let bpsLater = false;            // breakpoints changed while Visualize recorded: they reach the debugger when it ends
 
-function fresh(files) { return { files: files.map((f) => ({ name: f.name, text: f.text })), cur: 0, bps: [], watches: [], flags: DEFAULT_FLAGS, bottom: Math.round(Math.min(210, Math.max(130, window.innerHeight * 0.27))) }; }
+function fresh(files) { return { files: files.map((f) => ({ name: f.name, text: f.text })), cur: 0, bps: [], watches: [], flags: DEFAULT_FLAGS, bottom: Math.round(Math.min(210, Math.max(130, window.innerHeight * 0.27))), gut: 62, layout: null }; }
 function load() {
   for (const store of STORES) try {
     const s = JSON.parse(self[store].getItem(STORE));
@@ -59,6 +61,8 @@ function load() {
         watches: (Array.isArray(s.watches) ? s.watches : []).filter((w) => typeof w === "string"),
         flags: typeof s.flags === "string" ? s.flags : DEFAULT_FLAGS,
         bottom: s.bottom > 80 ? s.bottom | 0 : 210,
+        gut: s.gut >= GUT[0] && s.gut <= GUT[1] ? s.gut | 0 : 62,
+        layout: s.layout && typeof s.layout === "object" ? s.layout : null,      // dock.js checks the rest
       };
     }
   } catch (e) { /* nothing stored, or storage is switched off: start with the example */ }
@@ -172,7 +176,7 @@ $("tabs").addEventListener("keydown", (e) => {
 });
 
 function replaceProject(files) {
-  st = Object.assign(fresh(files), { watches: st.watches, bottom: st.bottom, flags: st.flags });
+  st = Object.assign(fresh(files), { watches: st.watches, bottom: st.bottom, flags: st.flags, gut: st.gut, layout: st.layout });
   built = null; marks = new Map();
   forget();
   renderTabs(); loadEditor(); renderBuild(); renderWatches(); save();
@@ -493,16 +497,21 @@ function renderBuild() {
     `<p class="sum">${built ? `=== Build ${built.ok ? "finished" : "failed"}: ${e} error(s), ${w} warning(s) ===` : "Nothing built yet. Press Build, Run or Debug."}</p>` +
     (built && built.log ? `<details class="log"><summary>The compiler's own output</summary><pre>${esc(built.log)}</pre></details>` : "");
   $("tab-build").textContent = "Build messages" + (e + w ? ` (${e + w})` : "");
+  dock?.title("build", $("tab-build").textContent);
 }
 $("build").addEventListener("click", (e) => {
   const m = e.target.closest("[data-d]");
   if (m && built) { const d = built.diags[+m.dataset.d]; goTo(d.file, d.line, true); }
 });
+// the console and the build messages share the bottom: tabs of their own, or windows of their own (dock.js)
+let bottomOn = "console";
 function showBottom(which) {
+  bottomOn = which;
   for (const id of ["console", "build"]) {
-    $(id).hidden = id !== which;
+    $(id).hidden = !dock && id !== which;
     $("tab-" + id).setAttribute("aria-selected", String(id === which));
   }
+  dock?.open(which);
 }
 $("tab-console").addEventListener("click", () => showBottom("console"));
 $("tab-build").addEventListener("click", () => showBottom("build"));
@@ -847,27 +856,81 @@ $("h-fwd").addEventListener("click", () => move(1));
 $("h-now").addEventListener("click", () => toNow());
 $("h-pos").addEventListener("input", (e) => { const v = +e.target.value; if (v >= last()) toNow(); else show(v); });
 
-// ---------- console height ----------
+// ---------- console height, width of the line numbers ----------
+// a bar to drag, or to move with two arrow keys [smaller, bigger]; `at` is where the pointer is, growing as the size does
+function grip(el, at, keys, step, get, set) {
+  el.addEventListener("pointerdown", (e) => {
+    const p0 = at(e), v0 = get();
+    el.setPointerCapture(e.pointerId);
+    const move = (ev) => set(v0 + at(ev) - p0);
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", () => { el.removeEventListener("pointermove", move); save(); }, { once: true });
+  });
+  el.addEventListener("keydown", (e) => {
+    const k = keys.indexOf(e.key);
+    if (k < 0) return;
+    e.preventDefault();
+    set(get() + (k ? step : -step));
+    save();
+  });
+}
+// a separator that takes the keyboard is a slider to a screen reader: it needs its value and range
+const sayRange = (el, now, min, max) => { for (const [k, v] of [["aria-valuenow", now], ["aria-valuemin", min], ["aria-valuemax", max]]) el.setAttribute(k, v); };
 function setBottom(px) {
   const max = Math.max(90, window.innerHeight - 220);
   st.bottom = Math.round(Math.min(Math.max(px, 90), max));
   $("app").style.setProperty("--bottom", st.bottom + "px");
-  // a separator that takes the keyboard is a slider to a screen reader: it needs its value and range
-  for (const [k, v] of [["aria-valuenow", st.bottom], ["aria-valuemin", 90], ["aria-valuemax", max]]) $("split").setAttribute(k, v);
+  sayRange($("split"), st.bottom, 90, max);
 }
-$("split").addEventListener("pointerdown", (e) => {
-  const split = $("split"), y0 = e.clientY, h0 = st.bottom;
-  split.setPointerCapture(e.pointerId);
-  const move = (ev) => setBottom(h0 + y0 - ev.clientY);
-  split.addEventListener("pointermove", move);
-  split.addEventListener("pointerup", () => { split.removeEventListener("pointermove", move); save(); }, { once: true });
+grip($("split"), (e) => -e.clientY, ["ArrowDown", "ArrowUp"], 24, () => st.bottom, setBottom);
+function setGut(px) {
+  st.gut = Math.round(Math.min(Math.max(px, GUT[0]), GUT[1]));
+  $("ed").style.setProperty("--gutw", st.gut + "px");
+  sayRange($("gut-grip"), st.gut, GUT[0], GUT[1]);
+}
+grip($("gut-grip"), (e) => e.clientX, ["ArrowLeft", "ArrowRight"], 8, () => st.gut, setGut);
+$("gut-grip").addEventListener("click", (e) => e.stopPropagation());      // not a click on a line number
+
+// ---------- windows: on a wide screen Dockview places them (dock.js); below 821 px the page is one column ----------
+let dock = null;
+const wide = matchMedia("(min-width: 821px)");
+async function windows() {
+  try {
+    if (wide.matches && !dock) {
+      if (!self["dockview-core"]) await loadScript(new URL("./dockview-core.min.js", import.meta.url).href);
+      if (!wide.matches || dock) return;          // the window changed size meanwhile
+      document.body.classList.add("docked");      // first: Dockview measures its box
+      dock = startDock(self["dockview-core"], $("dock"), $("shelf"), st.layout, st.bottom, (l) => { st.layout = l; save(); });
+      showBottom(bottomOn);
+      dock.title("build", $("tab-build").textContent);
+    } else if (!wide.matches && dock) {
+      dock.end();
+      dock = null;
+      document.body.classList.remove("docked");
+      // back where index.html has them
+      $("app").prepend(document.querySelector(".editor-pane"));
+      document.querySelector(".side").append($("watch-panel"), $("stack-panel"));
+      document.querySelector(".bottom").append($("console"), $("build"));
+      showBottom(bottomOn);
+    }
+  } catch (e) {
+    console.warn("the windows cannot be moved in this browser; the fixed layout stays", e);
+    if (!dock) document.body.classList.remove("docked");
+  }
+  $("wins-btn").hidden = !dock;
+}
+wide.addEventListener("change", windows);
+$("wins-btn").addEventListener("click", () => {
+  $("wins-list").innerHTML = '<legend>Show</legend>' + Object.entries(TITLES).filter(([id]) => id !== "editor").map(([id, t]) =>
+    `<label><input type="checkbox" data-win="${id}"${dock.isOpen(id) ? " checked" : ""}> ${esc(t)}</label>`).join("");
+  $("wins").showModal();
 });
-$("split").addEventListener("keydown", (e) => {
-  if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
-  e.preventDefault();
-  setBottom(st.bottom + (e.key === "ArrowUp" ? 24 : -24));
-  save();
+$("wins-list").addEventListener("change", (e) => {
+  const id = e.target.dataset.win;
+  if (!dock || !id) return;
+  if (e.target.checked) dock.open(id); else dock.close(id);
 });
+$("wins-reset").addEventListener("click", () => { dock?.reset(); $("wins").close(); showBottom(bottomOn); });
 
 // ---------- help and options ----------
 $("help-btn").addEventListener("click", () => $("help").showModal());
@@ -929,6 +992,8 @@ $("offline-btn").addEventListener("click", async () => {
 // ---------- start ----------
 setFont();
 setBottom(st.bottom);
+setGut(st.gut);
+windows();
 loadEditor(); renderBuild(); refresh();
 setState("Ready. Press Run (F9), or click a line number and press Debug (F8)");
 boot();

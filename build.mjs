@@ -26,7 +26,10 @@ mkdirSync(site + "img", { recursive: true });
 // The page's own scripts and styles go into b/<id>/, where <id> is a hash of their content: index.html (never
 // cached) names the folder, everything inside may be kept for good. Without this, Cloudflare gives browsers
 // an hour to keep a .js file, and a visitor could run an old app.js against a new image for that hour.
-const PAGE = ["theme.css", "theme.js", "style.css", "app.js", "term.js", "format.js", "mi.js", "engine-gcc.js", "engine-lite.js", "examples.js", "vm.js"];
+const PAGE = ["theme.css", "theme.js", "style.css", "app.js", "term.js", "format.js", "mi.js", "engine-gcc.js", "engine-lite.js", "examples.js", "vm.js", "dock.js"];
+// the window layout of the desktop page (dock.js): this build carries its own styles, the page loads it on a wide screen only
+const dv = root + "node_modules/dockview-core/";
+const dvVersion = JSON.parse(readFileSync(dv + "package.json", "utf8")).version;
 if (LITE && existsSync(LITE)) { mkdirSync(root + "vendor", { recursive: true }); cpSync(LITE, root + "vendor/cc-lite.js"); }      // refresh the copy that travels with this project
 // clang-format for the Format button, in a folder of its own: a new page does not mean downloading it again. The .bin name: see above
 const cf = root + "node_modules/@wasm-fmt/clang-format/";
@@ -40,12 +43,14 @@ const cfVersion = JSON.parse(readFileSync(cf + "package.json", "utf8")).version;
 const packageList = readFileSync(root + "image/packages.txt", "utf8");
 const versionOf = (name) => { const m = new RegExp(`^${name}-(\\d[\\w.]*?)-r\\d+ `, "m").exec(packageList); if (!m) throw new Error(`image/packages.txt has no ${name}`); return m[1]; };
 const buildJs = `// written by build.mjs\nexport const IMAGE = ${JSON.stringify("/" + imgFile)};\nexport const UNKERNEL = ${JSON.stringify("/" + ukDir + "web.js")};\nexport const KERNEL = ${JSON.stringify("/" + kernelFile)};\nexport const VERSIONS = ${JSON.stringify([versionOf("gcc"), versionOf("gdb")])};\nexport const FORMATTER = ${JSON.stringify("/" + cfDir)};\n`;
-const parts = [...PAGE.map((f) => readFileSync(root + "src/" + f)), readFileSync(root + "vendor/cc-lite.js"), Buffer.from(buildJs)];
+const parts = [...PAGE.map((f) => readFileSync(root + "src/" + f)), readFileSync(root + "vendor/cc-lite.js"), readFileSync(dv + "dist/dockview-core.min.js"), Buffer.from(buildJs)];
 const id = parts.reduce((h, p) => h.update(p), createHash("sha256")).digest("hex").slice(0, 10);
 const b = `b/${id}/`;
 mkdirSync(site + b, { recursive: true });
 for (const f of PAGE) cpSync(root + "src/" + f, site + b + f);
 cpSync(root + "vendor/cc-lite.js", site + b + "cc-lite.js");
+cpSync(dv + "dist/dockview-core.min.js", site + b + "dockview-core.min.js");
+cpSync(dv + "LICENCE.md", site + b + "dockview-LICENCE.txt");
 writeFileSync(site + b + "build.js", buildJs);
 for (const f of ["icon.svg", "robots.txt", "sw.js"]) cpSync(root + "src/" + f, site + f);      // sw.js at the root: its reach is the folder it sits in
 // a page of src/, with the named references pointed into b/<id>/
@@ -68,7 +73,7 @@ writeFileSync(site + imgFile, image);
 // licenses.html: the template plus what is really inside the image
 const packages = packageList.trim().split("\n").map((l) => /^(\S+) \S+ \{(\S+)\} \((.*)\)/.exec(l)).filter(Boolean);
 const rows = packages.map(([, pkg, origin, lic]) => `<tr><td><a href="https://pkgs.alpinelinux.org/packages?name=${encodeURIComponent(origin)}&branch=v3.24&arch=aarch64" rel="noopener">${esc(pkg)}</a></td><td>${esc(lic)}</td></tr>`).join("\n");
-writeFileSync(site + "licenses.html", page("licenses.html", ...THEME).replace("<!--PACKAGES-->", rows).replaceAll("@UNKERNEL@", version).replaceAll("@UKDIR@", ukDir).replaceAll("@CF@", cfVersion).replaceAll("@CFDIR@", cfDir).replaceAll("@COMMIT@", version.split("-").pop()));
+writeFileSync(site + "licenses.html", page("licenses.html", ...THEME).replace("<!--PACKAGES-->", rows).replaceAll("@UNKERNEL@", version).replaceAll("@UKDIR@", ukDir).replaceAll("@CF@", cfVersion).replaceAll("@CFDIR@", cfDir).replaceAll("@COMMIT@", version.split("-").pop()).replaceAll("@DOCKVIEW@", dvVersion).replaceAll("@DVDIR@", b));
 // "How it works": docs/*.md is the one text. The repository shows it as Markdown, the site as these two pages.
 const REPO = "https://github.com/TheDyXer/cc-compiler";
 const DOCS = {
