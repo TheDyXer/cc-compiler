@@ -12,7 +12,9 @@
 <meta property="og:url" content="https://cc.colombus.fun/">
 <meta name="theme-color" content="#FFFFFF">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="theme.css">
 <link rel="stylesheet" href="style.css">
+<script src="theme.js"></script>
 <link rel="modulepreload" href="app.js">
 </head>
 <body>
@@ -33,6 +35,7 @@
   </div>
   <p class="state" id="state" role="status" aria-live="polite" data-kind="idle">Ready</p>
   <button class="chip" id="engine" data-kind="boot" title="What compiles and runs your code. Click for details.">Starting…</button>
+  <button class="text" id="theme-btn" aria-label="Dark mode" aria-pressed="false" title="Switch between light and dark"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="M8 1.75a6.25 6.25 0 0 1 0 12.5Z"/></svg></button>
   <button class="text" id="help-btn">Help</button>
   <a class="text" id="src-link" href="https://github.com/TheDyXer/cc-compiler" rel="noopener" title="The source code of this site, on GitHub">Source</a>
 </header>

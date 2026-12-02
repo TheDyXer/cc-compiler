@@ -550,10 +550,53 @@ async function offline() {
   } finally { await page.close().catch(() => {}); }
 }
 
+// dark mode: follows the system, the button overrides it and is remembered on every page, and text stays readable
+async function theme() {
+  const page = await openPage(base + "?engine=lite");
+  const system = (value) => page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value }] });
+  const go = async (path) => { await page.send("Page.navigate", { url: base + path }); await page.wait(`location.href.endsWith(${JSON.stringify(path)}) && document.readyState === "complete"`); };
+  const is = (t) => page.wait(`document.documentElement.dataset.theme === "${t}"`, 3000);
+  const click = () => page.run(`document.getElementById("theme-btn").click()`);
+  const pressed = () => page.run(`document.getElementById("theme-btn").getAttribute("aria-pressed")`);
+  const kept = () => page.run(`localStorage.getItem("cc.theme")`);
+  try {
+    await page.wait("document.readyState === 'complete'");
+    await system("light"); await is("light");
+    await system("dark"); await is("dark");                                   // no reload needed
+    assert.equal(await pressed(), "true");
+    await click(); await is("light");
+    assert.deepEqual([await kept(), await pressed()], ["light", "false"]);
+    for (const p of ["how-it-works.html", "licenses.html", "?engine=lite"]) { await go(p); await is("light"); }
+    await click(); await is("dark");
+    assert.equal(await kept(), null);                                         // the same as the system: follows it again
+    await system("light"); await is("light");
+    // every colour that has text on it, 4.5:1 or better, in both themes
+    for (const t of ["light", "dark"]) {
+      await system(t); await is(t);
+      const low = await page.run(`(() => {
+        const css = getComputedStyle(document.documentElement);
+        const lum = (n) => { const h = css.getPropertyValue("--" + n).trim(); if (!/^#[0-9a-f]{6}$/i.test(h)) throw new Error("--" + n + " is " + h);
+          return [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((c) => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4).reduce((a, c, i) => a + c * [.2126, .7152, .0722][i], 0); };
+        const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + .05) / (y + .05); };
+        const on = { sheet: "ink muted red blue amber value c-str c-num hint", paper: "ink blue", gut: "muted ink", band: "band-ink ink", "key-top": "ink muted", "key-foot": "ink muted",
+          "wash-pc": "on-pc notice-ink ink c-str c-num amber", "wash-crash": "on-crash ink", "wash-frame": "on-frame ink", "wash-go": "on-go", "wash-on": "ink muted", "con-bg": "con-ink" };
+        return Object.entries(on).flatMap(([bg, fgs]) => fgs.split(" ").map((fg) => [fg + " on " + bg, ratio(fg, bg)])).filter(([, r]) => r < 4.5).map(([n, r]) => n + " " + r.toFixed(2));
+      })()`);
+      assert.deepEqual(low, [], t);
+    }
+    console.log("[theme] OK");
+    return true;
+  } catch (e) {
+    console.log(`[theme] FAILED: ${e.message}`);
+    return false;
+  } finally { await page.close().catch(() => {}); }
+}
+
 let ok = true;
 if (which === "gcc" || which === "all") ok = (await scenario("gcc", "", "gcc")) && ok;
 if (which === "lite" || which === "all") ok = (await scenario("lite", "?engine=lite", "lite")) && ok;
 if (which === "rough" || which === "all") ok = (await rough()) && ok;
+if (which === "theme" || which === "all") ok = (await theme()) && ok;
 if (which === "history" || which === "all") {
   ok = (await history("history-gcc", "", "gcc")) && ok;
   ok = (await history("history-lite", "?engine=lite", "lite")) && ok;
