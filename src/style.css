@@ -294,3 +294,24 @@ body.docked #console { background: var(--con-bg); }
 .gut { width: var(--gutw, 62px); }
 .grip { position: absolute; top: 0; bottom: 0; right: -3px; width: 6px; cursor: col-resize; touch-action: none; }
 .grip:hover, .grip:focus-visible { background: var(--blue); outline: 0; }
+
+/* ---------- resources: what the program got with malloc ---------- */
+.res { flex: 1; min-height: 0; overflow: auto; background: var(--sheet); font: 12.5px/1.5 var(--ui); }
+body.docked #res { overflow: auto; }
+.seg { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 4px 14px; margin: 0; padding: 6px 12px; border: 0; border-bottom: 1px solid var(--rule); background: var(--paper); }
+.seg legend { float: left; margin-right: 4px; padding: 0; color: var(--muted); font-size: 12px; }
+.seg label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+.nums { display: flex; flex-wrap: wrap; gap: 6px 26px; margin: 0; padding: 10px 12px; }
+.nums dt { color: var(--muted); font-size: 11.5px; }
+.nums dd { margin: 0; font: 600 13px/1.4 var(--mono); }
+.res h2 { margin: 6px 0 0; padding: 4px 12px; background: var(--band); color: var(--band-ink); font: 600 11.5px/1.4 var(--ui); }
+.res h2 span { margin-left: 8px; color: var(--band-ink); font-weight: 400; }      /* --muted on --band is under 4.5:1 */
+.rt { width: 100%; border-collapse: collapse; font: 12.5px/1.5 var(--mono); }
+.rt th { padding: 4px 12px 2px; color: var(--muted); font: 600 11px/1.3 var(--ui); text-align: left; }
+.rt td { padding: 2px 12px; border-bottom: 1px solid var(--rule-soft); }
+.rt tr.bad td:last-child { color: var(--red); font-weight: 600; }
+.jump { padding: 3px 0; border: 0; background: none; color: var(--blue); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.unset { margin: 0; padding: 6px 12px 10px 30px; font: 12.5px/1.6 var(--mono); }
+/* the numbers at the end of the code lines; the code text stays above them */
+.memo { position: absolute; top: var(--pad); left: 12px; right: 0; pointer-events: none; }
+.memo span { position: absolute; margin-top: 2px; padding: 0 6px; border-radius: 4px; background: var(--wash-frame); color: var(--on-frame); font: 11.5px/17px var(--ui); white-space: nowrap; }

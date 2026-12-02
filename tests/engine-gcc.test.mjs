@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { createKernel } from "unkernel";
 import { GccEngine, PROJECT, parseDiagnostics } from "../src/engine-gcc.js";
 import { EXAMPLES } from "../src/examples.js";
+import { heapState, perLine } from "../src/heap.js";
 
 const here = fileURLToPath(new URL("./", import.meta.url));
 const image = here + "../out/cc.erofs";
@@ -259,6 +260,79 @@ const PLATFORM = {
     ["<4><5> 54", "<4><5> 45", "the same, for two(next(), next())"],
   ],
 };
+
+// The heap tracker, on a program counted by hand: three files, a list, realloc, recursion, a string whose pointer is
+// dropped, and a double free that ends it. A node is 16 bytes here (int, padding, pointer).
+const HEAP_PROJECT = [
+  { name: "list.h", text: "struct node { int v; struct node *next; };\nstruct node *push(struct node *h, int v);\n" },
+  { name: "list.c", text: '#include <stdlib.h>\n#include "list.h"\nstruct node *push(struct node *h, int v)\n{\n    struct node *n = malloc(sizeof *n);\n    n->v = v; n->next = h;\n    return n;\n}\n' },
+  { name: "main.c", text: [
+    "#include <stdio.h>", "#include <stdlib.h>", "#include <string.h>", '#include "list.h"', "int depth(int k)", "{",
+    "    char *p = malloc(8);", "    int r = k ? depth(k - 1) : 0;", "    free(p);", "    return r + 1;", "}", "int main(void)", "{",
+    "    struct node *list = NULL;", "    for (int i = 0; i < 3; i++)", "        list = push(list, i);", "    int *a = malloc(4 * sizeof *a);",
+    "    a = realloc(a, 40 * sizeof *a);", '    char *s = strdup("left");', "    s = NULL;", '    printf("%d\\n", depth(3));',
+    "    free(list->next->next);", "    free(a);", "    free(a);", "    return s != 0;", "}", ""].join("\n") },
+];
+
+test("heap: after a run, every block with its line, what was given back and what twice; the crash does not lose the log", async () => {
+  reset();
+  const b = await eng.build(HEAP_PROJECT);
+  assert.equal(b.ok, true, b.log);
+  assert.match(b.log, / @\/tmp\/\.cc-wrap -lm\n/, "the tracker's linker options stay out of the way in the log");
+  assert.equal(await eng.heap(), null, "nothing has run yet");
+  await eng.start("run");
+  const end = await next(["exited", "error"]);
+  assert.equal(end.state, "error", `musl stops a double free: ${JSON.stringify(end)}`);
+  const h = await eng.heap();
+  const s = heapState(h.events);
+  assert.deepEqual([h.events.length, s.now, s.peak, s.total, h.cut], [18, 37, 245, 261, false]);
+  assert.deepEqual([...perLine(s.blocks).values()].map((r) => `${r.file}:${r.line} ${r.calls}x ${r.total} now ${r.now}`),
+    ["list.c:5 3x 48 now 32", "main.c:17 1x 16 now 0", "main.c:18 1x 160 now 0", "main.c:19 1x 5 now 5", "main.c:7 4x 32 now 0"]);
+  const big = s.blocks.find((x) => x.size === 160);
+  assert.deepEqual([big.freed, big.twice], [{ file: "main.c", line: 23 }, { file: "main.c", line: 24 }]);
+  assert.deepEqual(s.blocks.find((x) => x.size === 16 && x.file === "main.c").freed, { file: "main.c", line: 18 }, "realloc gave the first block back");
+  assert.equal(h.rss, null, "a crash runs no destructor: no process peak");
+});
+
+test("heap: paused, the blocks no pointer reaches are found; locals of every frame up to main count", async () => {
+  reset();
+  assert.equal((await eng.build(HEAP_PROJECT)).ok, true);
+  await eng.start("continue", [{ file: "main.c", line: 21 }, { file: "main.c", line: 9 }]);
+  let s = await next(["paused", "error", "exited"]);
+  assert.deepEqual([s.state, s.line], ["paused", 21]);
+  let h = await eng.heap();
+  const st = heapState(h.events);
+  const left = st.blocks.find((x) => x.size === 5);
+  assert.deepEqual(h.lost, [left.addr], "only the string: s = NULL dropped its pointer");
+  assert.ok(h.stack > 0 && h.stack < 4096, `stack in use: ${h.stack}`);
+  const stack0 = h.stack;
+  await eng.resume("continue");
+  s = await next(["paused"]);
+  assert.deepEqual([s.line, s.fn], [9, "depth"]);       // the deepest call gives its block back first
+  h = await eng.heap();
+  assert.equal(heapState(h.events).live.size, 9, "3 nodes, the array, the string, 4 blocks of depth()");
+  assert.equal(h.lost.length, 1, "p of every depth() frame up the stack keeps its block");
+  assert.ok(h.stack > stack0, "four calls deeper, more stack");
+  assert.equal((await eng.heap(5)).lost, null, "above the limit the check is skipped");
+  await eng.stop();
+});
+
+test("heap: a process peak after a normal end; a program without malloc has an empty log", async () => {
+  reset();
+  assert.equal((await eng.build([{ name: "main.c", text: "#include <stdio.h>\nint main(void)\n{\n    printf(\"hi\\n\");\n    return 0;\n}\n" }])).ok, true);
+  await eng.start("run");
+  assert.deepEqual(await next(["exited", "error"]), { state: "exited", code: 0 });
+  const h = await eng.heap();
+  assert.deepEqual(h.events, []);
+  assert.ok(h.rss > 100, `peak in KB: ${h.rss}`);
+});
+
+test("unset: gcc's guesses about values used before they are set, with their lines", async () => {
+  const src = "#include <stdio.h>\nint main(void)\n{\n    int sum;\n    for (int i = 0; i < 3; i++)\n        sum += i;\n    int x;\n    printf(\"%d %d\\n\", sum, x);\n    return 0;\n}\n";
+  const d = await eng.unset([{ name: "main.c", text: src }]);
+  assert.deepEqual(d.map((x) => [x.file, x.line]), [["main.c", 6], ["main.c", 8]], JSON.stringify(d));
+  assert.match(d[1].msg, /'x' is used uninitialized/);
+});
 
 test("the user's gcc options are used, and the defaults accept pre-C99 habits as gcc 13 does", async () => {
   const old = [{ name: "main.c", text: "#include <stdio.h>\nvoid show();\nmain()\n{\n    show(5);\n    return 0;\n}\nvoid show(int n) { printf(\"%d\\n\", n); }\n" }];

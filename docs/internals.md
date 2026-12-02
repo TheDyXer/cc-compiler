@@ -85,17 +85,48 @@ a mounted file can show its old text for up to a second, and gcc would compile t
 `gcc` gets its options as separate arguments, never through a shell:
 
 ```
-gcc -g -O0 -fdiagnostics-color=never  <your options>  -o /tmp/prog  <every .c file>  /tmp/.cc-stdout.o  -lm
+gcc -g -O0 -fdiagnostics-color=never  <your options>  -o /tmp/prog  <every .c file>  /tmp/.cc-stdout.o  @/tmp/.cc-wrap  -lm
 ```
 
 - **Your options come after the fixed ones**, so `-O2` or `-std=c23` in the Options dialog win.
-- **`/tmp/.cc-stdout.o`** is compiled once per boot from two lines of C: a constructor that calls
+- **`/tmp/.cc-stdout.o`** is compiled once per boot (`SHIM_SOURCE` in `engine-gcc.js`). A constructor calls
   `setvbuf(stdout, 0, _IONBF, 0)`. musl keeps a line without its newline in a buffer even on a terminal, so the
   prompt of `printf("Number: "); scanf(...)` would appear only after the answer. A Windows console shows it at
-  once, and so does this.
+  once, and so does this. The same object is the heap tracker (below).
+- **`@/tmp/.cc-wrap`** is a gcc response file with `-Wl,--wrap=malloc,--wrap=calloc,…`: ten calls go through the
+  tracker. Kept in a file so the command in the build log stays readable.
 - **The warm-up.** Creating the engine compiles that object and links an empty `main`. This reads `gcc`, `cc1`,
   `as`, `ld` and the C library from the image before the first Build. `gdb` is not touched: its files are fetched
   when it is first used.
+
+### The heap tracker (Resources)
+
+The program's calls to `malloc`, `calloc`, `realloc`, `free`, `strdup`, `strndup`, `aligned_alloc`, `reallocarray`,
+`getline` and `asprintf` go to wrappers in `/tmp/.cc-stdout.o` (`ld --wrap`). Each wrapper calls the real function and
+appends an event to `/tmp/.cc-heap`, a file the program maps with `MAP_SHARED`: the events survive a crash and can be
+read while the program is paused.
+
+- **Layout.** A header of four 64-bit words (number of events, the program's load address `__executable_start`, its
+  peak memory in KB from `getrusage` in a destructor, the capacity), then events of four words: op (1 a block of
+  `size` bytes at `addr`, 2 `addr` given back), addr, size, and the return address of the call. The counter is
+  atomic; after 200,000 events the rest is only counted. `realloc` is "given back" plus "a new block".
+- **Lines.** Programs are position-independent, so a call's line is `addr2line` of `pc - load address - 4` (the
+  call, not the instruction after it). After the program ended the engine reads the file once (`od` and `head`)
+  and asks `addr2line` for every distinct address. While paused, gdb answers instead (below).
+- **A program's own `getline`** (K&R's, with other arguments) is called with its arguments untouched: the wrapper
+  compares `__real_getline` with the C library's `getline` from `dlsym`.
+- **Paused: `-cc-heap FROM MAX`**, an MI command written in gdb's Python (`HEAP_PY_SOURCE`, sourced when gdb
+  starts). It returns the events from FROM on with their lines (`gdb.find_pc_line`), the stack in use (from main's
+  frame to the innermost one), and which live blocks no pointer reaches. The roots are only the variables in scope
+  in each frame up to `main` and the program's `.data` and `.bss`; heap blocks are searched word by word. Taking the
+  whole stack kept dead loop variables alive, and the whole writable page of `.data` is partly heap in musl. The
+  check is skipped above 2,000 live blocks while Visualize records. It imports nothing: each Python module is a file
+  the visitor would download.
+- **The page** (`src/heap.js`) turns the events into blocks and lines, and says "no pointer left" only after two
+  checks in a row: a block a function just returned is only in a register until the line stores it. A kept stop
+  stores its number of events and its checks, so looking back needs nothing more.
+- **Values never set** are gcc's own warnings from two extra passes (`-O2 -Wall` and `-O0 -fanalyzer`, output to
+  `/dev/null`), run after a Build while the Resources tab is open. They can miss a case and can be wrong.
 
 `parseDiagnostics` reads three shapes of message:
 
@@ -239,6 +270,8 @@ pause()  stop()  input(text)  eof()  setBreakpoints(bps)
 stack()  -> [{ fn, args, file, line }]
 vars(i)  -> { args, locals }           i: index of the frame
 watch(text, i) -> node                 node: { name, type, value, kids } or { name, error }
+heap(max) -> { events, cut, lost, stack, rss } or null      the heap tracker (section 4); Lite: null
+unset(files, flags) -> diags or null   gcc's guesses about values never set; Lite: null
 on.output(text)   on.state({ state: "running" or "paused" or "exited" or "error", ... })
 ```
 
@@ -393,6 +426,8 @@ The code you run is your own, but the limits are worth stating:
   and asks for a reload.
 - **Text that crosses a boundary is never spliced into a command.** File names are process arguments, gcc options
   are an argument list, watch expressions go through `miQuote`.
+- **It can write the heap tracker's log itself** (`/tmp/.cc-heap` or `__cc_heap`). Then Resources shows wrong numbers,
+  for that program only: the page reads the log as numbers and escapes every name it shows.
 - **The page loads nothing from other sites.** The content security policy allows scripts, styles and connections
   only from the site's own origin.
 
@@ -401,8 +436,8 @@ The code you run is your own, but the limits are worth stating:
 | Test | Compares with |
 | --- | --- |
 | [`tests/engine-gcc.test.mjs`](../tests/engine-gcc.test.mjs) | The engine in Node on the real image: output against a real GCC 13 on Windows ([`tests/ref`](../tests/ref), [`tests/proj`](../tests/proj)), stepping against GDB's command line in the same guest |
-| [`tests/mi.test.mjs`](../tests/mi.test.mjs), [`tests/term.test.mjs`](../tests/term.test.mjs), [`tests/md.test.mjs`](../tests/md.test.mjs) | Fixed inputs for the MI reader, the console and the Markdown step |
-| [`tests/browser.mjs`](../tests/browser.mjs) | The built site in headless Chrome: both engines, endless loops, an output flood, a crash, a failed download, and a visit with the server shut down |
+| [`tests/mi.test.mjs`](../tests/mi.test.mjs), [`tests/term.test.mjs`](../tests/term.test.mjs), [`tests/md.test.mjs`](../tests/md.test.mjs), [`tests/heap.test.mjs`](../tests/heap.test.mjs) | Fixed inputs for the MI reader, the console, the Markdown step and the meaning of the heap log (counted by hand) |
+| [`tests/browser.mjs`](../tests/browser.mjs) | The built site in headless Chrome: both engines, endless loops, an output flood, a crash, a failed download, a visit with the server shut down, the windows, and Resources |
 
 The four results that rightly differ between this arm64 Linux and an x86 Windows are written down as `PLATFORM` in
 the engine test, with the reason for each.

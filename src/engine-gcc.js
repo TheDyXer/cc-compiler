@@ -7,6 +7,8 @@
 //   resume(mode)       "continue" | "next" | "step" | "out"
 //   pause(), stop(), input(text), eof(), setBreakpoints(bps)
 //   stack() -> [{ fn, args, file, line }]      vars(i) -> { args, locals }      watch(text, i) -> node
+//   heap(max) -> { events, cut, lost, stack, rss } | null    what the program got from malloc and gave back (see heap())
+//   unset(files, flags) -> diags | null        what gcc thinks may be used before it is set
 //   on.output(text), on.state({ state: "running" | "paused" | "exited" | "error", ... })
 import { parseMi, miQuote } from "./mi.js";
 
@@ -23,10 +25,186 @@ const MEANING = { SIGINT: "Interrupt", SIGILL: "Illegal instruction", SIGABRT: "
 const MAX_KIDS = 100, MAX_DEPTH = 3;
 // gdb writes this into the program's terminal: the terminal already belongs to the process that holds it open
 const TTY_NOISE = /^&"warning: GDB: Failed to set controlling terminal: [^\r\n]*\r?\n/;
-// Linked into every program. Alpine's C library keeps a line without its newline in a buffer, so the prompt of
-// printf("Number: "); scanf(...) would show only after the answer. A Windows console shows it at once; so do we.
-const SHIM = "/tmp/.cc-stdout.o";
-const SHIM_SOURCE = "#include <stdio.h>\n__attribute__((constructor)) static void cc_stdout_unbuffered(void) { setvbuf(stdout, 0, _IONBF, 0); }\n";
+// Linked into every program, two jobs. Alpine's C library keeps a line without its newline in a buffer, so the prompt
+// of printf("Number: "); scanf(...) would show only after the answer: a Windows console shows it at once, so do we.
+// And the heap tracker: each block the program gets or gives back, in order, into a file mapping that outlives a crash
+// and can be read while the program is paused (heap() below; src/heap.js says what it means). Op 1: a block of `size`
+// bytes at `addr`; op 2: `addr` given back; pc: where in the program the call returns to.
+const SHIM = "/tmp/.cc-stdout.o", HEAP_LOG = "/tmp/.cc-heap", CAP = 200000;
+const WRAP = "/tmp/.cc-wrap";        // the linker options that send these calls through the tracker, as a response file
+const WRAPPED = ["malloc", "calloc", "realloc", "free", "strdup", "strndup", "aligned_alloc", "reallocarray", "getline", "asprintf"];
+const SHIM_SOURCE = `#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+struct cc_ev { uint64_t op, addr, size, pc; };
+struct cc_log { uint64_t n, base, rss, cap; struct cc_ev e[${CAP}]; };
+struct cc_log *__cc_heap;
+extern char __executable_start;
+__attribute__((constructor(101))) static void cc_start(void) {
+  setvbuf(stdout, 0, _IONBF, 0);
+  int fd = open("${HEAP_LOG}", O_RDWR | O_CREAT | O_TRUNC, 0600);
+  if (fd < 0) return;
+  if (!ftruncate(fd, sizeof *__cc_heap)) {
+    void *m = mmap(0, sizeof *__cc_heap, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (m != MAP_FAILED) { __cc_heap = m; __cc_heap->base = (uint64_t)&__executable_start; __cc_heap->cap = ${CAP}; }
+  }
+  close(fd);
+}
+__attribute__((destructor)) static void cc_end(void) { struct rusage u; if (__cc_heap && !getrusage(RUSAGE_SELF, &u)) __cc_heap->rss = u.ru_maxrss; }
+static void put(int op, void *a, size_t s, void *pc) {
+  if (!__cc_heap) return;
+  uint64_t i = __atomic_fetch_add(&__cc_heap->n, 1, __ATOMIC_RELAXED);
+  if (i < ${CAP}) __cc_heap->e[i] = (struct cc_ev){ op, (uint64_t)a, s, (uint64_t)pc };
+}
+#define PC __builtin_return_address(0)
+void *__real_malloc(size_t); void *__real_calloc(size_t, size_t); void *__real_realloc(void *, size_t); void __real_free(void *);
+char *__real_strdup(const char *); char *__real_strndup(const char *, size_t); void *__real_aligned_alloc(size_t, size_t);
+void *__real_reallocarray(void *, size_t, size_t); ssize_t __real_getline(char **, size_t *, FILE *);
+void *__wrap_malloc(size_t n) { void *p = __real_malloc(n); if (p) put(1, p, n, PC); return p; }
+void *__wrap_calloc(size_t a, size_t b) { void *p = __real_calloc(a, b); if (p) put(1, p, a * b, PC); return p; }
+void *__wrap_realloc(void *q, size_t n) { void *p = __real_realloc(q, n); if (p) { if (q) put(2, q, 0, PC); put(1, p, n, PC); } return p; }
+void __wrap_free(void *p) { if (p) put(2, p, 0, PC); __real_free(p); }
+char *__wrap_strdup(const char *s) { char *p = __real_strdup(s); if (p) put(1, p, strlen(p) + 1, PC); return p; }
+char *__wrap_strndup(const char *s, size_t n) { char *p = __real_strndup(s, n); if (p) put(1, p, strlen(p) + 1, PC); return p; }
+void *__wrap_aligned_alloc(size_t a, size_t n) { void *p = __real_aligned_alloc(a, n); if (p) put(1, p, n, PC); return p; }
+void *__wrap_reallocarray(void *q, size_t a, size_t b) { void *p = __real_reallocarray(q, a, b); if (p) { if (q) put(2, q, 0, PC); put(1, p, a * b, PC); } return p; }
+/* a program may have a getline of its own (K&R's, with other arguments): then they go to it untouched */
+ssize_t __wrap_getline(char **s, size_t *n, FILE *f) {
+  static int own = -1;
+  if (own < 0) own = (void *)__real_getline != dlsym(RTLD_DEFAULT, "getline");
+  if (own) return __real_getline(s, n, f);
+  char *q = *s; size_t m = *n;
+  ssize_t r = __real_getline(s, n, f);
+  if (*s != q || *n != m) { if (q) put(2, q, 0, PC); if (*s) put(1, *s, *n, PC); }
+  return r;
+}
+int __wrap_asprintf(char **s, const char *fmt, ...) {
+  va_list ap; va_start(ap, fmt); int r = vasprintf(s, fmt, ap); va_end(ap);
+  if (r >= 0) put(1, *s, r + 1, PC);
+  return r;
+}
+`;
+// The log in one read after the program ended: the header (count, load address, process peak) and the events
+const READ_LOG = `n=$(od -A n -t u8 -N 8 "$0" | tr -d " "); [ "$n" -gt ${CAP} ] && n=${CAP}; head -c $((32 + 32 * n)) "$0"`;
+// gdb's side while the program is paused: -cc-heap FROM MAX gives the events from FROM on as "op addr size file line"
+// (the line comes from the call's address), which live blocks no pointer reaches (not above MAX blocks when MAX > 0),
+// and how many bytes of stack are in use. The roots are only the variables in scope in each frame up to main, and the
+// program's own .data and .bss: the whole stack or the whole writable page gave wrong answers (docs/plans).
+// No imports: each module is a file the visitor would have to download.
+const HEAP_PY = "/tmp/.cc-heap.py";
+const HEAP_PY_SOURCE = `import gdb
+class Heap(gdb.MICommand):
+    def __init__(self):
+        super().__init__("-cc-heap")
+        self.log = None
+        self.live = {}
+        self.done = 0
+        self.data = None
+        self.top = None
+    def invoke(self, argv):
+        inf = gdb.selected_inferior()
+        if self.log is None:
+            self.log = int(gdb.parse_and_eval("(unsigned long)__cc_heap"))
+        if not self.log:
+            return {"n": "0", "cap": "0", "ev": []}
+        n, base, rss, cap = inf.read_memory(self.log, 32).cast("Q")
+        upto, first, out, where = min(n, cap), int(argv[0]), [], {}
+        if upto > first:
+            ev = inf.read_memory(self.log + 32 + 32 * first, 32 * (upto - first)).cast("Q")
+            for i in range(0, len(ev), 4):
+                op, a, s, pc = ev[i], ev[i + 1], ev[i + 2], ev[i + 3]
+                if pc not in where:
+                    sal = gdb.find_pc_line(pc - 4)
+                    where[pc] = "%s %d" % (sal.symtab.filename if sal.symtab else "-", sal.line)
+                out.append("%d %x %d %s" % (op, a, s, where[pc]))
+                if first + i // 4 >= self.done:
+                    if op == 1:
+                        self.live.setdefault(a, s)
+                    else:
+                        self.live.pop(a, None)
+            self.done = max(self.done, upto)
+        frames, f = [], gdb.newest_frame()
+        while f is not None:
+            frames.append(f)
+            if f.name() == "main":
+                break
+            f = f.older()
+        r = {"n": str(n), "cap": str(cap), "ev": out}
+        if self.top is None and frames[-1].name() == "main":
+            # where main's frame begins (gdb does not go past main); main runs once, so it holds for the whole run
+            was = gdb.selected_frame()
+            frames[-1].select()
+            self.top = int(gdb.execute("info frame", False, True).split("frame at ")[1].split(":")[0], 16)
+            was.select()
+        if self.top is not None:
+            r["stack"] = str(self.top - int(frames[0].read_register("sp")))
+        if self.live and (argv[1] == "0" or len(self.live) <= int(argv[1])):
+            r["lost"] = self.scan(inf, frames)
+        return r
+    def scan(self, inf, frames):
+        starts = sorted(self.live)
+        low, high = starts[0], starts[-1] + max(self.live.values()) + 1
+        seen, todo = set(), []
+        def find(w):
+            lo, hi = 0, len(starts)
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if starts[mid] <= w:
+                    lo = mid + 1
+                else:
+                    hi = mid
+            return lo - 1
+        def words(lo, hi):
+            lo = (lo + 7) & ~7
+            if hi - lo < 8:
+                return
+            try:
+                m = inf.read_memory(lo, (hi - lo) & ~7).cast("Q")
+            except gdb.MemoryError:
+                return
+            for w in m:
+                if low <= w < high:
+                    b = starts[find(w)]
+                    if b not in seen and w < b + max(self.live[b], 1):
+                        seen.add(b)
+                        todo.append(b)
+        for f in frames:
+            try:
+                bl = f.block()
+            except RuntimeError:
+                continue
+            while bl is not None and not (bl.is_global or bl.is_static):
+                for s in bl:
+                    if s.is_variable or s.is_argument:
+                        try:
+                            v = s.value(f)
+                            if v.address is not None:
+                                words(int(v.address), int(v.address) + s.type.sizeof)
+                        except (gdb.error, gdb.MemoryError):
+                            pass
+                bl = bl.superblock
+        if self.data is None:
+            self.data = []
+            for l in gdb.execute("info files", False, True).splitlines():
+                w = l.split()
+                if len(w) == 5 and w[4] in (".data", ".bss"):
+                    self.data.append((int(w[0], 16), int(w[2], 16)))
+        for lo, hi in self.data:
+            words(lo, hi)
+        while todo:
+            b = todo.pop()
+            words(b, b + self.live[b])
+        return ["%x" % b for b in starts if b not in seen]
+Heap()
+`;
 
 const short = (path) => (path.startsWith(PROJECT + "/") ? path.slice(PROJECT.length + 1) : path);
 
@@ -101,6 +279,8 @@ export class GccEngine {
   #queue = Promise.resolve();
   #starting = null;     // the start that is under way
   #run = 0;             // counts sessions, so an old one that ends late changes nothing
+  #heapEv = [];         // the heap tracker's events of this session, as far as they were read
+  #final = Promise.resolve(null);      // the whole log, read once after the program ended; null: not read yet
 
   /** vm: an unkernel kernel handle. on: { output(text), state(s) }. */
   constructor(vm, on = {}) {
@@ -108,8 +288,10 @@ export class GccEngine {
     // Compiled once per boot, and at once: this also loads gcc and the linker from the image before the first Build.
     // Nothing here starts gdb: the debugger's files are fetched when it is first used (image/hot-gdb.txt).
     this.ready = (async () => {
-      const cc = await vm.exec("gcc", ["-c", "-O1", "-x", "c", "-", "-o", SHIM], { input: SHIM_SOURCE });
-      const ld = cc.exitCode ? cc : await vm.exec("gcc", ["-x", "c", "-", "-x", "none", SHIM, "-o", "/tmp/.cc-warm", "-lm"], { input: "int main(void) { return 0; }\n" });
+      const put = (path, text) => vm.exec("sh", ["-c", 'cat > "$0"', path], { input: text });
+      const [cc] = await Promise.all([vm.exec("gcc", ["-c", "-O1", "-x", "c", "-", "-o", SHIM], { input: SHIM_SOURCE }),
+        put(WRAP, "-Wl," + WRAPPED.map((f) => "--wrap=" + f).join(",") + "\n"), put(HEAP_PY, HEAP_PY_SOURCE)]);
+      const ld = cc.exitCode ? cc : await vm.exec("gcc", ["-x", "c", "-", "-x", "none", SHIM, "@" + WRAP, "-o", "/tmp/.cc-warm", "-lm"], { input: "int main(void) { return 0; }\n" });
       if (ld.exitCode) throw new Error(`gcc does not work in this guest: ${(cc.stderr + ld.stderr).trim().slice(0, 400)}`);
     })();
     this.ready.catch(() => {});
@@ -120,11 +302,12 @@ export class GccEngine {
   // ---------- build ----------
   /** flags: the user's own gcc options as one line (default DEFAULT_FLAGS); they come after ours, so -O2 or -std=c23 win. */
   async build(files, flags = DEFAULT_FLAGS) {
-    await Promise.all([this.#sync(files), this.ready]);
+    await Promise.all([this.#sync(files), this.ready, this.#final]);      // the last log is read before a new program replaces it
+    this.#final = Promise.resolve(null);
     const sources = files.map((f) => f.name).filter((n) => /\.c$/i.test(n));
     if (!sources.length) return { ok: false, log: "", diags: [{ file: "", line: 0, col: 0, sev: "error", msg: "There is no .c file to compile" }] };
     // gcc gets the options as separate arguments, never through a shell
-    const args = [...FIXED_FLAGS, ...flags.split(/\s+/).filter(Boolean), "-o", BIN, ...sources, SHIM, "-lm"];
+    const args = [...FIXED_FLAGS, ...flags.split(/\s+/).filter(Boolean), "-o", BIN, ...sources, SHIM, "@" + WRAP, "-lm"];
     const r = await this.vm.exec("gcc", args, { cwd: PROJECT });
     const failed = r.exitCode !== 0;
     return { ok: !failed, diags: parseDiagnostics(r.stderr, failed), log: `$ gcc ${args.join(" ")}\n${r.stderr}${r.stdout}` };
@@ -147,6 +330,9 @@ export class GccEngine {
     // the image) waits for the start instead of finding nothing to pause
     const starting = this.#starting = (async () => {
       await this.stop();
+      await this.#final;
+      this.#heapEv = [];
+      this.#final = null;            // heap() reads the file once this program has ended
       this.#bps = bps.map((b) => ({ file: b.file, line: b.line }));
       const run = ++this.#run;
       await (mode === "run" ? this.#startPlain(run) : this.#startDebug(run, mode));
@@ -216,6 +402,7 @@ export class GccEngine {
       mi.send("-gdb-set startup-with-shell off"),
       mi.send(`-inferior-tty-set /dev/pts/${tty.pts}`),
       mi.send(`-environment-cd ${PROJECT}`),
+      quiet(`-interpreter-exec console "source ${HEAP_PY}"`),
     ]);
     this.#ids = new Map();
     await this.#applyBreakpoints();
@@ -395,6 +582,56 @@ export class GccEngine {
   async watch(text, i = 0) {
     if (!this.#live || !this.#frames[i]) return { name: text, value: "", idle: true };
     return this.#tree(text, `--thread ${this.#thread} --frame ${this.#frames[i].level}`);
+  }
+
+  /** The heap tracker's log of this run: { events: [{ op, addr, size, file, line }], cut: more than CAP calls, lost:
+   *  addresses of live blocks no pointer reaches | null (not checked), stack: bytes in use | null, rss: the process's
+   *  peak in KB | null }, or null when there is none. Paused: as far as the program got, the reachability check skipped
+   *  above `max` live blocks (0: always). Ended: all of it, from the file. src/heap.js says what the events mean. */
+  async heap(max = 0) {
+    if (this.#live) {
+      const r = await this.mi.send(`-cc-heap ${this.#heapEv.length} ${max | 0}`);
+      for (const t of r.ev || []) {
+        const [op, addr, size, file, line] = t.split(" ");
+        this.#heapEv.push({ op: +op, addr: parseInt(addr, 16), size: +size, file: this.#synced.has(file) ? file : "", line: this.#synced.has(file) ? +line : 0 });
+      }
+      return { events: this.#heapEv, cut: +r.n > +r.cap, lost: r.lost ? r.lost.map((a) => parseInt(a, 16)) : null, stack: r.stack ? +r.stack : null, rss: null };
+    }
+    if (this.state === "running") return null;
+    return (this.#final ??= this.#readHeap().catch((e) => { console.warn("the heap log could not be read", e); return null; }));
+  }
+
+  async #readHeap() {
+    const b = (await this.vm.exec("sh", ["-c", READ_LOG, HEAP_LOG], { encoding: "buffer" })).stdout;
+    if (b.byteLength < 32) return null;
+    const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), q = (o) => Number(dv.getBigUint64(o, true));
+    const ev = [];
+    for (let o = 32; o + 32 <= b.byteLength; o += 32) ev.push([q(o), q(o + 8), q(o + 16), q(o + 24) - q(8) - 4]);      // the call, not the line after it
+    const pcs = [...new Set(ev.map((e) => e[3]))].filter((p) => p > 0), where = new Map();
+    if (pcs.length) {
+      const out = (await this.vm.exec("addr2line", ["-e", BIN, ...pcs.map((p) => "0x" + p.toString(16))])).stdout.split("\n");
+      pcs.forEach((p, i) => { const m = /^(.*):(\d+)/.exec(out[i] || ""), f = m ? short(m[1]) : ""; if (this.#synced.has(f)) where.set(p, { file: f, line: +m[2] }); });
+    }
+    return { events: ev.map(([op, addr, size, pc]) => ({ op, addr, size, ...(where.get(pc) || { file: "", line: 0 }) })), cut: q(0) > CAP, lost: null, stack: null, rss: q(16) || null };
+  }
+
+  /** What gcc thinks may be used before it is set: its uninitialized warnings from two extra passes whose output is
+   *  thrown away. -O2 lets it follow values through loops and pointers; -fanalyzer follows the paths. */
+  async unset(files, flags = DEFAULT_FLAGS) {
+    await Promise.all([this.#sync(files), this.ready]);
+    const sources = files.map((f) => f.name).filter((n) => /\.c$/i.test(n));
+    if (!sources.length) return [];
+    const run = (extra) => this.vm.exec("gcc", [...flags.split(/\s+/).filter(Boolean), ...extra, "-fdiagnostics-color=never", "-fdiagnostics-path-format=none", "-Wno-error", "-o", "/dev/null", ...sources, SHIM, "@" + WRAP, "-lm"], { cwd: PROJECT });
+    const seen = new Set(), out = [];
+    for (const r of [await run(["-O2", "-Wall"]), await run(["-O0", "-fanalyzer"])]) {
+      for (const d of parseDiagnostics(r.stderr, false)) {
+        const key = d.file + ":" + d.line + ":" + (/'([^']+)'/.exec(d.msg) || [])[1];      // the two passes say the same thing in other words
+        if (d.sev !== "warning" || !/\[-W(maybe-uninitialized|uninitialized|analyzer-use-of-uninitialized-value)\]$/.test(d.msg) || seen.has(key)) continue;
+        seen.add(key);
+        out.push(d);
+      }
+    }
+    return out.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
   }
 
   async #tree(expr, at) {

@@ -71,8 +71,8 @@ To host it, copy `dist/site` to any static web server that answers Range request
 
 - **Files reach the guest through `sh -c 'cat > "$0"'`**, not a host mount: a mounted file shows its old text for
   up to a second, and gcc then compiles yesterday's code.
-- **Every program is linked with a tiny constructor that makes stdout unbuffered.** Alpine's C library (musl) does
-  not show `printf("Number: ")` before `scanf` otherwise.
+- **Every program is linked with a small object of ours.** It makes stdout unbuffered, since Alpine's C library (musl)
+  does not show `printf("Number: ")` before `scanf` otherwise, and it notes every `malloc` and `free` for Resources.
 - **Default gcc options are `-Wall -std=gnu17 -fpermissive -fsigned-char`**, so gcc 15 accepts what the gcc of a
   school PC accepts. The user can change them (Options).
 - **The two big files end in `.bin`**: Cloudflare caches that extension at its edge by default; for `.wasm` or

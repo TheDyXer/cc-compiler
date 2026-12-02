@@ -69,4 +69,7 @@ export class LiteEngine {
   async stack() { return this.#live ? this.#ses.stack() : []; }
   async vars(i = 0) { return this.#live ? this.#ses.vars(i) : { args: [], locals: [] }; }
   async watch(text, i = 0) { return this.#live ? this.#ses.watch(text, i) : { name: text, value: "", idle: true }; }
+  // the memory tools need the real gcc: the interpreter has no malloc (LITE_LIMITS), and no gcc to ask
+  async heap() { return null; }
+  async unset() { return null; }
 }

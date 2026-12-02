@@ -559,7 +559,7 @@ async function windows() {
   const page = await openPage(base + "?engine=lite");
   const log = (m) => console.log(`[windows] ${m}`);
   const groups = () => page.run(`[...document.querySelectorAll("#dock .dv-groupview")].map((g) => [...g.querySelectorAll(".dv-tab")].map((t) => t.dataset.tabPanelId).join("+")).sort().join(" | ")`);
-  const STANDARD = "console+build | editor | stack | watches";
+  const STANDARD = "console+build+res | editor | stack | watches";
   const key = async (k, code, modifiers = 0) => { for (const type of ["rawKeyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: code, modifiers }); };
   const width = (sel) => page.run(`document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect().width`);
   // a drag as the browser sends it: Dockview reads the events, not the mouse
@@ -571,29 +571,29 @@ async function windows() {
   try {
     await page.wait("document.readyState === 'complete'");
     await page.run(HELPERS);
-    await page.wait(`document.body.classList.contains("docked") && document.querySelectorAll("#dock .dv-tab").length === 5`, 20000);
+    await page.wait(`document.body.classList.contains("docked") && document.querySelectorAll("#dock .dv-tab").length === 6`, 20000);
     assert.equal(await groups(), STANDARD);
     assert.ok(await width('.dv-tab[data-tab-panel-id="watches"]') > 0);
     await page.shot(`${shots}windows-1-standard.png`);
 
     await drag('.dv-tab[data-tab-panel-id="watches"]', "#out");
-    assert.equal(await groups(), "console+build+watches | editor | stack");
+    assert.equal(await groups(), "console+build+res+watches | editor | stack");
     await page.wait(`/"watches"/.test(JSON.stringify(JSON.parse(localStorage.getItem("cc.v1")).layout.dock.grid))`, 3000);      // saved a moment later
     await page.send("Page.reload");
-    await page.wait(`document.readyState === "complete" && document.querySelectorAll("#dock .dv-tab").length === 5`, 20000);
+    await page.wait(`document.readyState === "complete" && document.querySelectorAll("#dock .dv-tab").length === 6`, 20000);
     await page.run(HELPERS);
-    assert.equal(await groups(), "console+build+watches | editor | stack", "the layout outlives a reload");
+    assert.equal(await groups(), "console+build+res+watches | editor | stack", "the layout outlives a reload");
     log("drag and reload: " + (await groups()));
 
     // closed windows keep their parts in the page; a failed build opens the build messages again
     await page.run(`T.click("#wins-btn")`);
     await page.run(`for (const id of ["watches", "build"]) document.querySelector('[data-win="' + id + '"]').click()`);
-    assert.equal(await groups(), "console | editor | stack");
+    assert.equal(await groups(), "console+res | editor | stack");
     assert.ok(await page.run(`!!document.getElementById("watch-in") && !!document.getElementById("build")`));
     await page.run(`document.getElementById("wins").close(); T.setCode("int main(void)\\n{\\n    return 0\\n}\\n")`);
     await page.run(`T.key("F9", { ctrlKey: true })`);
     await page.wait(`/^Build failed/.test(T.state())`, 15000);
-    assert.equal(await groups(), "console+build | editor | stack");
+    assert.equal(await groups(), "console+res+build | editor | stack");
     assert.equal(await page.run(`document.querySelector('.dv-tab[data-tab-panel-id="build"]').getAttribute("aria-selected")`), "true");
     assert.match(await page.run(`document.querySelector('.dv-tab[data-tab-panel-id="build"]').textContent`), /^Build messages \(1\)/);
     await page.run(`T.click("#wins-btn"); document.querySelector('[data-win="watches"]').click(); T.click("#wins-reset")`);
@@ -607,7 +607,7 @@ async function windows() {
     await key("ArrowLeft", 37, 8);
     assert.ok(w0 > 0 && (await gw()) < g0, `Shift+Left makes Watches narrower: ${g0} -> ${await gw()}`);
     await key("ArrowDown", 40, 10);
-    assert.equal(await groups(), "console+build | editor | stack+watches");
+    assert.equal(await groups(), "console+build+res | editor | stack+watches");
     await page.wait(`document.activeElement.dataset.tabPanelId === "watches"`, 2000);
     await key("ArrowUp", 38, 10);
     assert.equal(await groups(), STANDARD, "Ctrl+Shift+Up splits it off again");
@@ -630,12 +630,12 @@ async function windows() {
     await page.size(390, 844, true);
     await page.wait(`!document.body.classList.contains("docked")`, 3000);
     assert.deepEqual(await page.run(`[document.querySelector(".editor-pane").parentElement.id, [...document.querySelector(".side").children].map((c) => c.id).join(" "), [...document.querySelectorAll(".bottom > [role=tabpanel]")].map((c) => c.id).join(" "), document.querySelectorAll(".bottom > [role=tabpanel]:not([hidden])").length, document.getElementById("wins-btn").hidden]`),
-      ["app", "watch-panel stack-panel", "console build", 1, true]);
+      ["app", "watch-panel stack-panel", "console build res", 1, true]);
     await page.run(`T.setCode("#include <stdio.h>\\nint main(void)\\n{\\n    printf(\\"narrow\\\\n\\");\\n    return 0;\\n}\\n"); T.key("F9")`);
     await page.wait(`/^narrow\\n/.test(T.out())`, 15000);
     await page.shot(`${shots}windows-3-phone.png`);
     await page.send("Emulation.clearDeviceMetricsOverride");
-    await page.wait(`document.body.classList.contains("docked") && document.querySelectorAll("#dock .dv-tab").length === 5`, 5000);
+    await page.wait(`document.body.classList.contains("docked") && document.querySelectorAll("#dock .dv-tab").length === 6`, 5000);
     assert.equal(await groups(), STANDARD);
     assert.match(await page.run("T.out()"), /^narrow\n/, "the console kept its text");
     const bad = page.logs.filter((l) => /^(EXCEPTION|error)/.test(l) && !/favicon|\/u\/m\.js/.test(l));
@@ -648,6 +648,80 @@ async function windows() {
     await page.shot(`${shots}windows-FAILED.png`).catch(() => {});
     return false;
   } finally { await page.close().catch(() => {}); }
+}
+
+// (Dockview shows a tab on a press of the mouse button, not on a click.)
+// Resources: what a program got with malloc, per line and per block, after a Run and while stepping; the numbers at
+// the code lines; gcc's guess about a value never set; looking back. Counted by hand: a node is 16 bytes.
+async function resources() {
+  const page = await openPage(base);
+  const log = (m) => console.log(`[resources] ${m}`);
+  const state = (re, ms = 30000) => page.wait(`${re}.test(T.state()) && T.state()`, ms);
+  const res = () => page.run(`document.getElementById("res-body").innerText`);
+  const showRes = () => page.run(`document.querySelector('.dv-tab[data-tab-panel-id="res"]').dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }))`);      // Run and Debug bring the console to the front
+  const SRC = ["#include <stdio.h>", "#include <stdlib.h>", "#include <string.h>", "struct node { int v; struct node *next; };", "int main(void)", "{",
+    "    struct node *list = NULL;", "    for (int i = 0; i < 3; i++) {", "        struct node *n = malloc(sizeof *n);", "        n->v = i; n->next = list; list = n;", "    }",
+    '    char *s = strdup("left");', "    s = NULL;", "    int x;", '    printf("%d %d\\n", list->v, x);', "    free(list);", "    return s != 0;", "}", ""].join("\n");
+  try {
+    await page.wait("document.readyState === 'complete'");
+    await page.run(HELPERS);
+    await page.wait(`T.chip().startsWith("gcc|")`, 90000);
+    await page.run(`T.setCode(${JSON.stringify(SRC)}); document.querySelector('.dv-tab[data-tab-panel-id="res"]').dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }))`);
+    await page.wait(`/Run or debug the program/.test(document.getElementById("res-body").innerText)`, 5000);
+    await page.run(`T.key("F9")`);
+    log(await state("/^Finished/"));
+    await showRes();
+    await page.wait(`/In use now\\s+37 B in 3 blocks/.test(document.getElementById("res-body").innerText)`, 10000);
+    let r = await res();
+    assert.match(r, /Total\s+53 B in 4 calls/);
+    assert.match(r, /Whole program, most at once\s+\d/);
+    assert.match(r, /main\.c line 9\s+32 B\s+48 B\s+3/);
+    assert.match(r, /main\.c line 12\s+5 B\s+5 B\s+1/);
+    assert.equal((r.match(/not freed/g) || []).length, 3);
+    assert.match(r, /freed, main\.c line 16/);
+    assert.match(await page.wait(`(() => { const t = document.getElementById("res-body").innerText; return /gcc found none|main\\.c line 15/.test(t) && t; })()`, 20000), /main\.c line 15 'x' is used uninitialized/);
+    assert.deepEqual(await page.run(`[...document.querySelectorAll("#memo span")].map((s) => s.textContent)`), ["32 B in use", "5 B in use"]);
+    await page.shot(`${shots}resources-1-run.png`);
+
+    // stepping past s = NULL: two checks in a row find the string with no pointer left
+    await page.run(`T.bp(13); T.key("F8")`);
+    await page.wait(`T.hist().at === "stop 1 of 1"`, 90000);
+    for (const n of [2, 3]) { await page.run(`T.key("F7")`); await page.wait(`T.hist().at === "stop ${n} of ${n}"`, 20000); }
+    log(await page.run("T.state()"));
+    await showRes();
+    r = await res();
+    assert.match(r, /not freed: no pointer left, since main\.c line 13/);
+    assert.match(r, /Stack in use\s+\d+ B/);
+    assert.equal((r.match(/\tin use$/gm) || []).length, 3, r);
+    await page.shot(`${shots}resources-2-lost.png`);
+    // looking back at the first stop: the string still had its pointer then
+    await page.run("T.back(); T.back()");
+    assert.doesNotMatch(await res(), /no pointer left/);
+    await page.run("T.now()");
+    // a click on a line goes there
+    await page.run(`document.querySelector('#res-body .jump[data-l="12"]').click()`);
+    assert.equal(await page.run(`(() => { const t = document.getElementById("src"); return t.value.slice(t.selectionStart, t.selectionEnd).trim(); })()`), `char *s = strdup("left");`);
+    await page.run(`T.key("F8", { shiftKey: true })`);
+    const bad = page.logs.filter((l) => /^(EXCEPTION|error)/.test(l) && !/favicon|\/u\/m\.js/.test(l));
+    assert.deepEqual(bad, []);
+  } catch (e) {
+    console.log(`[resources] FAILED: ${e.message}`);
+    console.log("state:", await page.run("T.state()").catch(() => "?"), "| res:", JSON.stringify(await res().catch(() => "?")).slice(0, 600));
+    console.log(page.logs.slice(-12).join("\n"));
+    await page.shot(`${shots}resources-FAILED.png`).catch(() => {});
+    await page.close().catch(() => {});
+    return false;
+  }
+  await page.close().catch(() => {});
+  // Lite says what it cannot do
+  const lite = await openPage(base + "?engine=lite");
+  try {
+    await lite.wait(`document.getElementById("engine").dataset.kind === "lite"`, 20000);
+    await lite.run(`document.querySelector('.dv-tab[data-tab-panel-id="res"]').dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }))`);
+    await lite.wait(`/need the real GCC/.test(document.getElementById("res-body").innerText)`, 5000);
+    log("OK");
+    return true;
+  } catch (e) { console.log(`[resources] FAILED (lite): ${e.message}`); return false; } finally { await lite.close().catch(() => {}); }
 }
 
 // dark mode: follows the system, the button overrides it and is remembered on every page, and text stays readable
@@ -947,6 +1021,7 @@ if (which === "theme" || which === "all") ok = (await theme()) && ok;
 if (which === "format" || which === "all") ok = (await formatting()) && ok;
 if (which === "details" || which === "all") ok = (await details()) && ok;
 if (which === "windows" || which === "all") ok = (await windows()) && ok;
+if (which === "resources" || which === "all") ok = (await resources()) && ok;
 if (which === "history" || which === "all") {
   ok = (await history("history-gcc", "", "gcc")) && ok;
   ok = (await history("history-lite", "?engine=lite", "lite")) && ok;

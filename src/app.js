@@ -6,6 +6,7 @@ import { DEFAULT_FLAGS } from "./engine-gcc.js";
 import { EXAMPLES } from "./examples.js";
 import { STYLES, sameCode, follow, load as loadFormatter, format } from "./format.js";
 import { startDock, TITLES } from "./dock.js";
+import { heapState, perLine, checkLost, NO_LOST, bytes } from "./heap.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -49,7 +50,7 @@ let rec = 0;                     // steps Visualize may still keep; 0 = not reco
 let turn = 0;                    // when Visualize last let the page draw (performance.now())
 let bpsLater = false;            // breakpoints changed while Visualize recorded: they reach the debugger when it ends
 
-function fresh(files) { return { files: files.map((f) => ({ name: f.name, text: f.text })), cur: 0, bps: [], watches: [], flags: DEFAULT_FLAGS, bottom: Math.round(Math.min(210, Math.max(130, window.innerHeight * 0.27))), gut: 62, layout: null }; }
+function fresh(files) { return { files: files.map((f) => ({ name: f.name, text: f.text })), cur: 0, bps: [], watches: [], flags: DEFAULT_FLAGS, bottom: Math.round(Math.min(210, Math.max(130, window.innerHeight * 0.27))), gut: 62, layout: null, memo: "now" }; }
 function load() {
   for (const store of STORES) try {
     const s = JSON.parse(self[store].getItem(STORE));
@@ -63,6 +64,7 @@ function load() {
         bottom: s.bottom > 80 ? s.bottom | 0 : 210,
         gut: s.gut >= GUT[0] && s.gut <= GUT[1] ? s.gut | 0 : 62,
         layout: s.layout && typeof s.layout === "object" ? s.layout : null,      // dock.js checks the rest
+        memo: ["", "now", "total"].includes(s.memo) ? s.memo : "now",
       };
     }
   } catch (e) { /* nothing stored, or storage is switched off: start with the example */ }
@@ -176,7 +178,7 @@ $("tabs").addEventListener("keydown", (e) => {
 });
 
 function replaceProject(files) {
-  st = Object.assign(fresh(files), { watches: st.watches, bottom: st.bottom, flags: st.flags, gut: st.gut, layout: st.layout });
+  st = Object.assign(fresh(files), { watches: st.watches, bottom: st.bottom, flags: st.flags, gut: st.gut, layout: st.layout, memo: st.memo });
   built = null; marks = new Map();
   forget();
   renderTabs(); loadEditor(); renderBuild(); renderWatches(); save();
@@ -231,6 +233,7 @@ function loadEditor() {
 }
 function paint() {
   $("hl").innerHTML = highlight(file().text) + "\n";
+  renderMemo();
   renderGutter();
   placeMark();
 }
@@ -480,6 +483,7 @@ async function build() {
     if (marks.get(d.file).get(d.line) !== "error") marks.get(d.file).set(d.line, d.sev);
   }
   renderBuild(); renderGutter();
+  checkUnset();
   const errors = built.diags.filter((d) => d.sev === "error"), w = built.diags.filter((d) => d.sev === "warning").length;
   if (!built.ok) {
     const first = errors.find((d) => d.file && d.line > 0) || errors[0];
@@ -507,7 +511,7 @@ $("build").addEventListener("click", (e) => {
 let bottomOn = "console";
 function showBottom(which) {
   bottomOn = which;
-  for (const id of ["console", "build"]) {
+  for (const id of ["console", "build", "res"]) {
     $(id).hidden = !dock && id !== which;
     $("tab-" + id).setAttribute("aria-selected", String(id === which));
   }
@@ -515,6 +519,7 @@ function showBottom(which) {
 }
 $("tab-console").addEventListener("click", () => showBottom("console"));
 $("tab-build").addEventListener("click", () => showBottom("build"));
+$("tab-res").addEventListener("click", () => showBottom("res"));
 
 // ---------- console ----------
 // finished lines live in one text node, the line the cursor is on in another: only that one is rewritten
@@ -557,6 +562,7 @@ async function start(mode) {
   showBottom("console");
   prevVals = new Map(); curVals = new Map();
   active = true; phase = "running"; waiting = false; stop = null;
+  dropHeap();              // a log that comes late for the run before is not this one's
   rec = mode === "visual" ? VIS_MAX : 0;
   if (mode === "continue" && !st.bps.length) print("(No breakpoints are set, so the program runs to the end. Click a line number to set one.)\n");
   refresh();
@@ -568,6 +574,7 @@ async function start(mode) {
 function endSession(text, kind) {
   toNow();                 // the kept stops stay, to look back at after the end
   if (engine) engine.stop().catch(() => {});
+  finalHeap();
   active = false; phase = ""; waiting = false; stop = null; frames = []; frameSel = 0; vars = { args: [], locals: [] }; watchVals = []; rec = 0; newStop = false;
   setState(text, kind);
   refresh();
@@ -684,9 +691,11 @@ function refresh() {
 async function inspect() {
   const my = ++epoch, sel = frameSel;
   try {
-    const [fr, v, ws] = await Promise.all([engine.stack(), engine.vars(sel), Promise.all(st.watches.map((w) => engine.watch(w, sel)))]);
+    // the heap log once per stop: a second check at the same stop would count as the next one
+    const [fr, v, ws, hp] = await Promise.all([engine.stack(), engine.vars(sel), Promise.all(st.watches.map((w) => engine.watch(w, sel))), newStop ? engine.heap(rec ? 2000 : 0).catch(() => null) : null]);
     if (my !== epoch || !live() || looking()) return;          // never over a past stop that is on screen
     frames = fr; vars = v; watchVals = ws;
+    if (hp) takeHeap(hp);
     renderWatches(); renderStack(); placeMark();
     keep();
   } catch (e) {          // the program moved on under the question: the next stop asks again
@@ -768,6 +777,97 @@ $("stack").addEventListener("click", (e) => {
   inspect();
 });
 
+// ---------- resources: what the program got with malloc and gave back (engine.heap(), heap.js) ----------
+let heap = null;                 // this run's log from the engine: { events, cut, lost, stack, rss }; null: none yet
+let lost = NO_LOST;              // the "no pointer left" checks of this run so far
+let heapAt = null;               // the moment on screen: { n: events by then, lost, stack }; null: all that is known
+let heapRun = 0;                 // counts runs, so a log that comes late for an older one is dropped
+let unset = null, unsetFor = "", unsetBusy = false;      // gcc's guesses about values never set, and the code they are for
+const resShown = () => $("res").offsetParent !== null;
+const codeKey = () => JSON.stringify([st.files, st.flags]);
+
+function dropHeap() { heapRun++; heap = null; lost = NO_LOST; heapAt = null; renderRes(); }
+// a new stop: the log as far as the program got, and the check for blocks no pointer reaches
+function takeHeap(h) {
+  heap = h;
+  if (h.lost) lost = checkLost(lost, heapState(h.events), new Set(h.lost), stop);
+  heapAt = { n: h.events.length, lost, stack: h.stack };
+  renderRes();
+}
+// the program ended: all of the log (the end may have added to it), the checks so far stay
+function finalHeap() {
+  const my = heapRun;
+  engine?.heap().then((h) => { if (h && my === heapRun && !active) { heap = h; heapAt = null; renderRes(); } }, () => {});
+}
+
+const where = (w) => (w && w.file ? `<button class="jump" data-f="${esc(w.file)}" data-l="${w.line}">${esc(w.file)} line ${w.line}</button>` : "outside your code");
+function renderRes() {
+  renderMemo();
+  if (!resShown()) return;       // drawn when it shows (see the observer below)
+  if (engine && engine.name === "lite") { $("res-body").innerHTML = `<p class="hint">The memory tools need the real GCC compiler: the Lite interpreter has no malloc.</p>`; return; }
+  let h = "";
+  if (!heap) h += `<p class="hint">Run or debug the program. This tab then shows what it got with malloc (calloc, realloc, strdup…) and gave back with free, line by line.</p>`;
+  else {
+    const n = heapAt ? heapAt.n : heap.events.length, s = heapState(heap.events, n), all = n === heap.events.length ? s : heapState(heap.events);
+    const ls = heapAt ? heapAt.lost : lost, ended = !active && !heapAt;
+    const num = (t, v) => `<div><dt>${t}</dt><dd>${v}</dd></div>`, plural = (k, w) => `${k} ${w}${k === 1 ? "" : "s"}`;
+    h += `<dl class="nums">${num("In use now", `${bytes(s.now)} in ${plural(s.live.size, "block")}`)}${num("Most at once", bytes(all.peak))}${num("Total", `${bytes(all.total)} in ${plural(all.blocks.length, "call")}`)}` +
+      (heapAt && heapAt.stack != null ? num("Stack in use", bytes(heapAt.stack)) : "") + (ended && heap.rss ? num("Whole program, most at once", bytes(heap.rss * 1024)) : "") + "</dl>";
+    if (heap.cut) h += `<p class="hint">The program made more than 200,000 of these calls: only the first 200,000 are counted.</p>`;
+    if (!all.blocks.length) h += `<p class="hint">This program got no memory with malloc.</p>`;
+    else {
+      const nowAt = perLine(s.blocks), rows = [...perLine(all.blocks).values()].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
+      h += `<h2>Per line</h2><table class="rt"><thead><tr><th>Line</th><th>Now</th><th>Total</th><th>Calls</th></tr></thead><tbody>` +
+        rows.map((r) => `<tr><td>${where(r)}</td><td>${bytes(nowAt.get(r.file + ":" + r.line)?.now || 0)}</td><td>${bytes(r.total)}</td><td>${r.calls}</td></tr>`).join("") + "</tbody></table>";
+      // the blocks, the ones to look at first: freed twice, no pointer left, not freed; then what was freed
+      const word = (b) => b.twice ? [0, "bad", `freed twice: ${where(b.freed)} and ${where(b.twice)}`]
+        : b.freed ? [3, "", `freed, ${where(b.freed)}`]
+        : ls.since.has(b.id) ? [1, "bad", `not freed: no pointer left, since ${where(ls.since.get(b.id))}`]
+        : [2, ended ? "bad" : "", ended ? "not freed" : "in use"];
+      const list = s.blocks.map((b) => [b, word(b)]).sort((a, b) => a[1][0] - b[1][0] || a[0].id - b[0].id), MAX = 300;
+      h += `<h2>Blocks</h2><table class="rt"><thead><tr><th>Size</th><th>From</th><th>What became of it</th></tr></thead><tbody>` +
+        list.slice(0, MAX).map(([b, [, cls, text]]) => `<tr${cls ? ` class="${cls}"` : ""}><td>${bytes(b.size)}</td><td>${where(b)}</td><td>${text}</td></tr>`).join("") + "</tbody></table>" +
+        (list.length > MAX ? `<p class="hint">and ${list.length - MAX} more</p>` : "");
+    }
+  }
+  h += `<h2>Values never set <span>gcc thinks so; it can miss some, and be wrong</span></h2>`;
+  if (unsetFor !== codeKey()) h += `<p class="hint">Checked after each Build while this tab is open.</p>`;
+  else if (unset === "checking") h += `<p class="hint">Checking…</p>`;
+  else if (!unset || !unset.length) h += `<p class="hint">gcc found none.</p>`;
+  else h += `<ul class="unset">${unset.map((d) => `<li>${where(d)} ${esc(d.msg.replace(/ \[-W[^\]]+\]$/, ""))}</li>`).join("")}</ul>`;
+  $("res-body").innerHTML = h;
+}
+$("res").addEventListener("click", (e) => { const b = e.target.closest("[data-f]"); if (b) goTo(b.dataset.f, +b.dataset.l, true); });
+let resWas = false;              // the tab came into view: draw it, and check for values never set
+new ResizeObserver(() => { const v = resShown(); if (v && !resWas) { renderRes(); checkUnset(); } resWas = v; }).observe($("res"));
+
+// gcc's extra passes, after a Build while the tab is open (they take a second)
+async function checkUnset() {
+  if (!engine || !resShown() || unsetBusy || unsetFor === codeKey()) return;
+  unsetBusy = true; unsetFor = codeKey(); unset = "checking";
+  renderRes();
+  try { unset = await engine.unset(st.files, st.flags); } catch (e) { console.error(e); unset = null; unsetFor = ""; }
+  unsetBusy = false;
+  renderRes();
+}
+
+// "now" or "total" at the end of the code lines that got memory
+$("memo-at").addEventListener("change", (e) => { st.memo = e.target.value; save(); renderMemo(); });
+function renderMemo() {
+  const box = $("memo");
+  for (const r of document.querySelectorAll('#memo-at input')) r.checked = r.value === st.memo;
+  if (!heap || !st.memo) { box.textContent = ""; return; }
+  const name = file().name, lines = file().text.split("\n");
+  const rows = perLine(heapState(heap.events, st.memo === "now" && heapAt ? heapAt.n : heap.events.length).blocks);
+  let html = "";
+  for (const r of rows.values()) {
+    if (r.file !== name || (st.memo === "now" && !r.now)) continue;
+    const col = [...(lines[r.line - 1] || "")].reduce((c, ch) => (ch === "\t" ? c + 4 - (c % 4) : c + 1), 0);      // tab-size 4, as the editor
+    html += `<span style="top:${(r.line - 1) * LINE}px;left:${(col + 3) * charW}px">${st.memo === "now" ? `${bytes(r.now)} in use` : `${bytes(r.total)}, ${r.calls} call${r.calls === 1 ? "" : "s"}`}</span>`;
+  }
+  box.innerHTML = html;
+}
+
 // ---------- looking back ----------
 // Every stop is kept as it was on screen. Looking back puts a kept stop into the same variables the page draws from
 // (stop, frames, vars, …) and draws the console again from the log up to that moment. Nothing runs meanwhile.
@@ -777,7 +877,7 @@ const last = () => (live() ? hist.length - 1 : hist.length);       // the place 
 function keep() {
   flushOutput();
   const k = { stop, frames, frameSel, vars, watches: new Map(st.watches.map((w, i) => [w, watchVals[i]])), vals: curVals,
-    out: rawBase + rawLog.length, text: stopSays.text, kind: stopSays.kind };
+    out: rawBase + rawLog.length, text: stopSays.text, kind: stopSays.kind, heap: heapAt };
   const added = newStop || !hist.length;
   if (added) hist.push(k); else hist[hist.length - 1] = k;
   newStop = false;
@@ -793,6 +893,8 @@ function keep() {
 }
 function bring(k, prev, upto) {
   ({ stop, frames, frameSel, vars } = k);
+  heapAt = k.heap || null;
+  renderRes();
   watchVals = st.watches.map((w) => k.watches.get(w));       // a watch added later has no value back then
   prevVals = prev ? prev.vals : new Map();
   renderWatches(); renderStack(); placeMark();
@@ -817,11 +919,12 @@ function toNow() {
     if (st.watches.some((w) => !k.watches.has(w))) inspect();          // added while looking back: it has a value now
   } else {
     stop = null; frames = []; frameSel = 0; vars = { args: [], locals: [] }; watchVals = []; prevVals = new Map();
-    renderWatches(); renderStack(); placeMark(); drawConsole(rawBase + rawLog.length);
+    heapAt = null;
+    renderWatches(); renderStack(); placeMark(); renderRes(); drawConsole(rawBase + rawLog.length);
   }
   renderHist();
 }
-function forget() { toNow(); hist = []; newStop = false; renderHist(); }
+function forget() { toNow(); hist = []; newStop = false; renderHist(); dropHeap(); }      // the log belongs to the code as it was
 function move(d) {
   if (working || (active && phase === "running") || !hist.length) return;
   const q = (looking() ? at : last()) + d;
@@ -910,7 +1013,7 @@ async function windows() {
       // back where index.html has them
       $("app").prepend(document.querySelector(".editor-pane"));
       document.querySelector(".side").append($("watch-panel"), $("stack-panel"));
-      document.querySelector(".bottom").append($("console"), $("build"));
+      document.querySelector(".bottom").append($("console"), $("build"), $("res"));
       showBottom(bottomOn);
     }
   } catch (e) {

@@ -79,6 +79,7 @@
         <div class="txt">
           <div class="mark" id="mark"></div>
           <pre class="hl" id="hl" aria-hidden="true"></pre>
+          <div class="memo" id="memo" aria-hidden="true"></div>
           <textarea id="src" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" aria-label="Code of the open file"></textarea>
         </div>
       </div>
@@ -103,6 +104,7 @@
     <div class="btabs" role="tablist">
       <button role="tab" id="tab-console" aria-selected="true" aria-controls="console">Console</button>
       <button role="tab" id="tab-build" aria-selected="false" aria-controls="build">Build messages</button>
+      <button role="tab" id="tab-res" aria-selected="false" aria-controls="res">Resources</button>
     </div>
     <div class="console" id="console" role="tabpanel" aria-labelledby="tab-console">
       <pre id="out" aria-live="off"></pre>
@@ -112,6 +114,10 @@
       </form>
     </div>
     <div class="build" id="build" role="tabpanel" aria-labelledby="tab-build" hidden></div>
+    <div class="res" id="res" role="tabpanel" aria-labelledby="tab-res" hidden>
+      <fieldset class="seg" id="memo-at"><legend>At the code lines</legend><label><input type="radio" name="memo" value=""> Off</label><label><input type="radio" name="memo" value="now"> Now</label><label><input type="radio" name="memo" value="total"> Total</label></fieldset>
+      <div id="res-body"></div>
+    </div>
   </section>
   <div id="dock"></div>
 </main>
@@ -129,6 +135,8 @@
   </ol>
   <h3>Your files</h3>
   <p>Press New and paste the code, or use Open files. The + adds a file, a double-click on a tab renames it. Every .c file is compiled; a .h file is used where a <code>#include "name.h"</code> names it. Format (Shift+Alt+F) tidies the spacing of the open file and changes nothing else; its style and the font are in Options. Your work is kept in this browser and is never uploaded.</p>
+  <h3>Memory</h3>
+  <p>Resources, next to Build messages, shows what your program got with <code>malloc</code> and gave back with <code>free</code>: per line, now and in total, and every block with what became of it. A block that no pointer reaches any more is marked while you step. A click on a line goes there. It also lists the values gcc thinks are used before they are set. It needs the real GCC, not the Lite interpreter.</p>
   <h3>Windows</h3>
   <p>On a wide screen, drag a window by its tab to put it somewhere else, and drag the line between two windows to resize them. Windows, next to Options, brings back a window you closed, or every window to where it started.</p>
   <h3>What runs here</h3>
