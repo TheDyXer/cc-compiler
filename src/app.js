@@ -13,6 +13,9 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&l
 const STORE = "cc.v1";
 // kept twice: for this tab (two open tabs do not take each other's code at a reload) and for the next new one
 const STORES = ["sessionStorage", "localStorage"];
+const TABS = "cc.tabs";          // the code of the last few tabs, newest last: "Examples" offers it, so a closed tab's code is not lost
+const newId = () => Math.random().toString(36).slice(2);
+const isCode = (files) => Array.isArray(files) && files.length > 0 && files.every((f) => f && typeof f.name === "string" && typeof f.text === "string");
 const LINE = 21;                 // height of one editor line in px; the CSS has the same number as --lh
 const HELLO = '#include <stdio.h>\n\nint main(void)\n{\n    printf("Hello!\\n");\n    return 0;\n}\n';
 const FIRST = EXAMPLES[0].files;
@@ -50,12 +53,13 @@ let rec = 0;                     // steps Visualize may still keep; 0 = not reco
 let turn = 0;                    // when Visualize last let the page draw (performance.now())
 let bpsLater = false;            // breakpoints changed while Visualize recorded: they reach the debugger when it ends
 
-function fresh(files) { return { files: files.map((f) => ({ name: f.name, text: f.text })), cur: 0, bps: [], watches: [], flags: DEFAULT_FLAGS, bottom: Math.round(Math.min(210, Math.max(130, window.innerHeight * 0.27))), gut: 62, layout: null, memo: "now", track: false }; }
+function fresh(files) { return { files: files.map((f) => ({ name: f.name, text: f.text })), id: newId(), cur: 0, bps: [], watches: [], flags: DEFAULT_FLAGS, bottom: Math.round(Math.min(210, Math.max(130, window.innerHeight * 0.27))), gut: 62, layout: null, memo: "now", track: false }; }
 function load() {
   for (const store of STORES) try {
     const s = JSON.parse(self[store].getItem(STORE));
-    if (s && Array.isArray(s.files) && s.files.length && s.files.every((f) => f && typeof f.name === "string" && typeof f.text === "string")) {
+    if (s && isCode(s.files)) {
       return {
+        id: typeof s.id === "string" ? s.id : newId(),
         files: s.files.map((f) => ({ name: f.name, text: f.text })),
         cur: Math.min(Math.max(s.cur | 0, 0), s.files.length - 1),
         bps: (Array.isArray(s.bps) ? s.bps : []).filter((b) => b && typeof b.file === "string" && b.line > 0).map((b) => ({ file: b.file, line: b.line | 0 })),
@@ -83,8 +87,19 @@ function save() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     for (const store of STORES) try { self[store].setItem(STORE, JSON.stringify(st)); } catch (e) { /* storage full or off: the work is just not kept */ }
+    keepTabs([...tabs().filter((t) => t.id !== st.id), { id: st.id, files: st.files }].slice(-5));
   }, 250);
 }
+function tabs() { try { return JSON.parse(localStorage.getItem(TABS)).filter((t) => t && typeof t.id === "string" && isCode(t.files)); } catch (e) { return []; } }
+function keepTabs(list) { try { localStorage.setItem(TABS, JSON.stringify(list)); } catch (e) { /* as above */ } }
+// A new tab starts with the newest code and its id. While the tab that has this id is open it holds the lock, so the new
+// one finds it taken and gets an id of its own. After a reload the old page lets go of it within moments.
+function claim() {
+  const late = new AbortController();
+  setTimeout(() => late.abort(), 1000);
+  navigator.locks?.request("cc." + st.id, { signal: late.signal }, () => new Promise(() => {})).catch((e) => { if (e.name === "AbortError") { st.id = newId(); claim(); } });
+}
+claim();
 const file = () => st.files[st.cur];
 const live = () => active && (phase === "paused" || phase === "error");
 
@@ -179,7 +194,7 @@ $("tabs").addEventListener("keydown", (e) => {
 });
 
 function replaceProject(files) {
-  st = Object.assign(fresh(files), { watches: st.watches, bottom: st.bottom, flags: st.flags, gut: st.gut, layout: st.layout, memo: st.memo, track: st.track });
+  st = Object.assign(fresh(files), { id: st.id, watches: st.watches, bottom: st.bottom, flags: st.flags, gut: st.gut, layout: st.layout, memo: st.memo, track: st.track });
   built = null; marks = new Map();
   forget();
   renderTabs(); loadEditor(); renderBuild(); renderWatches(); save();
@@ -188,11 +203,16 @@ function replaceProject(files) {
 $("new-btn").addEventListener("click", async () => {
   if (await ask("Start an empty project? The code in all tabs is removed.", "Start empty project")) replaceProject([{ name: "main.c", text: HELLO }]);
 });
-$("examples").innerHTML = '<option value="">Examples…</option>' + EXAMPLES.map((x) => `<option value="${x.id}">${esc(x.title)}</option>`).join("");
+const others = tabs().filter((t) => t.id !== st.id && JSON.stringify(t.files) !== JSON.stringify(st.files)).reverse().map((t) => (
+  { id: "tab:" + t.id, title: `${t.files.map((f) => f.name).join(", ")}, ${t.files.reduce((n, f) => n + countLines(f.text), 0)} lines`, files: t.files }));
+const option = (x) => `<option value="${esc(x.id)}">${esc(x.title)}</option>`;
+$("examples").innerHTML = '<option value="">Examples…</option>' + EXAMPLES.map(option).join("") + (others.length ? `<optgroup label="Your other tabs">${others.map(option).join("")}</optgroup>` : "");
 $("examples").addEventListener("change", async (e) => {
-  const x = EXAMPLES.find((y) => y.id === e.target.value);
+  const x = [...EXAMPLES, ...others].find((y) => y.id === e.target.value);
   e.target.value = "";
-  if (x && (await ask(`Load the example "${x.title}"? The code in all tabs is replaced.`, "Load example"))) replaceProject(x.files);
+  if (!x || !(await ask(`Load ${others.includes(x) ? "the code of your other tab" : "the example"} "${x.title}"? The code in all tabs is replaced.`, others.includes(x) ? "Load code" : "Load example"))) return;
+  if (others.includes(x)) keepTabs(tabs().filter((t) => "tab:" + t.id !== x.id));          // it is this tab's now
+  replaceProject(x.files);
 });
 $("open-btn").addEventListener("click", () => $("open-in").click());
 $("open-in").addEventListener("change", async (e) => {
@@ -323,7 +343,18 @@ $("src").addEventListener("keydown", (e) => {
   }
   tabOut = false;
 });
-let formatting = false;          // the change the editor reports is the Format button's
+let formatting = false;          // the change the editor reports is retype()'s
+// the whole text anew, as if typed, so one undo brings the old one back
+function retype(to) {
+  const ta = $("src"), from = ta.value;
+  let same = 0;            // the end both texts share is left alone: Chrome's redo loses a line when the replaced text ends in a newline
+  while (same < Math.min(from.length, to.length) - 1 && from[from.length - 1 - same] === to[to.length - 1 - same]) same++;
+  formatting = true;
+  ta.focus({ preventScroll: true });
+  ta.setSelectionRange(0, from.length - same);
+  typeText(to.slice(0, to.length - same));
+  formatting = false;
+}
 async function formatFile() {
   const f = file(), ta = $("src"), from = ta.value;
   if (active || working) return;
@@ -336,13 +367,7 @@ async function formatFile() {
   try { to = format(clang, from, look.style); } catch (e) { setState(`Not formatted: ${e.message}`, "err"); return; }
   if (to === from) { setState(`${f.name} is already formatted`); return; }
   const caret = follow(from, to, ta.selectionStart), top = $("ed").scrollTop;
-  let same = 0;            // the end both texts share is left alone: Chrome's redo loses a line when the replaced text ends in a newline
-  while (same < Math.min(from.length, to.length) - 1 && from[from.length - 1 - same] === to[to.length - 1 - same]) same++;
-  formatting = true;
-  ta.focus({ preventScroll: true });
-  ta.setSelectionRange(0, from.length - same);
-  typeText(to.slice(0, to.length - same));          // as if typed, so one undo brings the old text back
-  formatting = false;
+  retype(to);
   ta.setSelectionRange(caret, caret);
   $("ed").scrollTop = top; $("ed").scrollLeft = 0;
   followCaret();
@@ -878,13 +903,25 @@ function renderMemo() {
 // (stop, frames, vars, …) and draws the console again from the log up to that moment. Nothing runs meanwhile.
 const looking = () => at >= 0;
 const last = () => (live() ? hist.length - 1 : hist.length);       // the place in the history that means "now"
+const keptOf = new Map();        // function -> its last kept stop
+// `now`, with every part that equals `was` taken from there: 1,000 stops with a big array differ in a few numbers
+function share(now, was) {
+  if (now === was) return was;
+  if (!now || !was || typeof now !== "object" || typeof was !== "object") return now;
+  const keys = Object.keys(now);
+  let same = keys.length === Object.keys(was).length;
+  for (const k of keys) { now[k] = share(now[k], was[k]); if (now[k] !== was[k]) same = false; }
+  return same ? was : now;
+}
 // called once a stop's values are on screen; a second look at the same stop (a new watch, another frame) replaces it
 function keep() {
   flushOutput();
-  const k = { stop, frames, frameSel, vars, watches: new Map(st.watches.map((w, i) => [w, watchVals[i]])), vals: curVals,
+  const fn = frames[frameSel]?.fn, was = keptOf.get(fn);
+  const k = { stop, frames, frameSel, vars: share(vars, was?.vars), watches: new Map(st.watches.map((w, i) => [w, share(watchVals[i], was?.watches.get(w))])), vals: curVals,
     out: rawBase + rawLog.length, text: stopSays.text, kind: stopSays.kind, heap: heapAt };
   const added = newStop || !hist.length;
   if (added) hist.push(k); else hist[hist.length - 1] = k;
+  keptOf.set(fn, k);
   newStop = false;
   renderHist();
   if (added && rec > 0) {          // Visualize: on to the next line, until the end or VIS_MAX steps
@@ -929,7 +966,7 @@ function toNow() {
   }
   renderHist();
 }
-function forget() { toNow(); hist = []; newStop = false; renderHist(); dropHeap(); }      // the log belongs to the code as it was
+function forget() { toNow(); hist = []; keptOf.clear(); newStop = false; renderHist(); dropHeap(); }      // the log belongs to the code as it was
 function move(d) {
   if (working || (active && phase === "running") || !hist.length) return;
   const q = (looking() ? at : last()) + d;
@@ -1005,6 +1042,7 @@ const wide = matchMedia("(min-width: 821px)");
 async function windows() {
   try {
     if (wide.matches && !dock) {
+      const f = file(), from = f.text;
       if (!self["dockview-core"]) await loadScript(new URL("./dockview-core.min.js", import.meta.url).href);
       if (!wide.matches || dock) return;          // the window changed size meanwhile
       const typing = document.activeElement;
@@ -1012,7 +1050,15 @@ async function windows() {
       dock = startDock(self["dockview-core"], $("dock"), $("shelf"), st.layout, st.bottom, (l) => { st.layout = l; save(); });
       showBottom(bottomOn);
       dock.title("build", $("tab-build").textContent);
-      requestAnimationFrame(() => typing.focus({ preventScroll: true }));      // on a slow line somebody may be at it already; Dockview shows the code a frame later
+      requestAnimationFrame(() => {      // on a slow line somebody may be at it already; Dockview shows the code a frame later
+        const ta = $("src"), to = ta.value, caret = [ta.selectionStart, ta.selectionEnd];
+        if (f === file() && to !== from && !ta.readOnly) {      // the browser forgets the undo of a text field that is moved
+          ta.value = from;
+          retype(to);
+          ta.setSelectionRange(...caret);
+        }
+        typing.focus({ preventScroll: true });
+      });
     } else if (!wide.matches && dock) {
       dock.end();
       dock = null;

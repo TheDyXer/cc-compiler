@@ -343,6 +343,23 @@ async function history(name, query, engineKind) {
       assert.equal((await page.run("T.hist()")).at, "stop 1000 of 1000");
       await page.run(`T.key("F8", { shiftKey: true })`);
       await state("/^Stopped/", 10000);
+      // 15. a big array in 1,000 kept stops, in and out of a function: what did not change is kept once (was 400 MB),
+      //     and a past stop still shows its own values
+      const big = "int twice(int x)\n{\n    return 2 * x;\n}\nint main(void)\n{\n    int m[90][90];\n    int a[4] = {0, 0, 0, 0};\n    for (int i = 1; i < 2000; i++)\n    {\n        m[i % 90][3] = twice(i);\n        a[i % 4] = i;\n    }\n    return 0;\n}\n";
+      const used = async () => { for (let i = 0; i < 3; i++) await page.send("HeapProfiler.collectGarbage"); return (await page.send("Runtime.getHeapUsage")).result.usedSize / 1048576; };
+      const before = await used();
+      await page.run(`T.setCode(${JSON.stringify(big)}); T.vis()`);
+      await state("/^Visualize kept 1000 steps/", 60000);
+      const grown = Math.round(await used() - before);
+      log(`1,000 stops with int m[90][90]: ${grown} MB`);
+      assert.ok(grown < 40, `${grown} MB`);
+      for (const k of [300, 301, 302, 303, 304, 305, 306]) {
+        await page.run(`T.slide(${k})`);
+        const rows = await page.run("T.rows(2)"), i = +(rows.find((r) => r.startsWith("i=")) || "").slice(2), line = +/line (\d+)/.exec(await page.run("T.state()"))[1];
+        if (line === 11) assert.deepEqual(rows.filter((r) => /^.[0-3].=/.test(r)).map((r) => +r.slice(4)).sort((x, y) => x - y), [i - 4, i - 3, i - 2, i - 1], `stop ${k}: ${rows}`);
+      }
+      await page.run(`T.key("F8", { shiftKey: true })`);
+      await state("/^Stopped/", 10000);
     }
     log("OK");
     return true;
@@ -681,15 +698,70 @@ async function windows() {
     await page.send("Network.emulateNetworkConditions", { offline: false, latency: 20, downloadThroughput: 150000, uploadThroughput: 150000 });
     await page.send("Page.reload");
     await page.wait(`!document.body.classList.contains("docked") && document.getElementById("src").value.length > 10`, 30000);
-    await page.run(`document.getElementById("src").focus(); document.getElementById("src").setSelectionRange(20, 20)`);
+    const text = await page.run(`document.getElementById("src").value`);
+    await page.run(`document.getElementById("src").focus(); document.getElementById("src").setSelectionRange(20, 20); document.execCommand("insertText", false, "EARLY")`);
     await page.wait(`document.body.classList.contains("docked") && document.querySelectorAll("#dock .dv-tab").length === 6`, 30000);
-    assert.equal(await page.run(`document.activeElement.id + "@" + document.getElementById("src").selectionStart`), "src@20", "still typing in the same place");
+    assert.equal(await page.run(`document.activeElement.id + "@" + document.getElementById("src").selectionStart`), "src@25", "still typing in the same place");
+    const value = () => page.run(`document.getElementById("src").value`);
+    assert.equal(await value(), text.slice(0, 20) + "EARLY" + text.slice(20));
+    await page.run(`document.execCommand("undo")`);
+    assert.equal(await value(), text, "what was typed before the windows came can be undone");
+    await page.run(`document.execCommand("redo")`);
+    assert.equal(await value(), text.slice(0, 20) + "EARLY" + text.slice(20));
     log("OK");
     return true;
   } catch (e) {
     console.log(`[windows] FAILED: ${e.message}`);
     console.log(page.logs.slice(-12).join("\n"));
     await page.shot(`${shots}windows-FAILED.png`).catch(() => {});
+    return false;
+  } finally { await page.close().catch(() => {}); }
+}
+
+// Two open tabs with different code: the next visit opens the one saved last and offers the other under Examples
+async function tabs() {
+  const page = await openPage(base + "?engine=lite");
+  const kept = (text) => page.wait(`(localStorage.getItem("cc.tabs") || "").includes(${JSON.stringify(text)})`, 5000);
+  const other = () => page.run(`[...document.querySelectorAll("#examples optgroup option")].map((o) => o.textContent)`);
+  const visit = async () => {          // a new tab, after the others were closed
+    await page.run("delete window.T; sessionStorage.clear(); location.reload()").catch(() => {});
+    await page.wait("typeof T === 'undefined' && document.readyState === 'complete' && document.getElementById('src')?.value");
+    await page.run(HELPERS);
+  };
+  try {
+    await page.wait("document.readyState === 'complete'");
+    await page.run(HELPERS);
+    await page.run(`T.setCode("int main(void) { return 1; } // first tab\\n")`);
+    await kept("first tab");
+    // a second one, which starts with a copy of the first: code, session and all
+    await page.send("Runtime.evaluate", { expression: `window.W = open("?engine=lite"); true`, userGesture: true });
+    await page.wait(`W.document.readyState === "complete" && W.document.getElementById("src")?.value.includes("first tab")`, 20000);
+    await new Promise((r) => setTimeout(r, 1500));          // it notices that the first one is open
+    await page.run(`{ const s = W.document.getElementById("src"); s.value = "int main(void) { return 2; } // second tab\\n"; s.dispatchEvent(new W.Event("input")); }`);
+    await kept("second tab");
+    assert.match(await page.run(`localStorage.getItem("cc.tabs")`), /first tab/, "the first tab's code is still there");
+    await page.run("W.close()");
+    await visit();
+    assert.match(await page.run(`document.getElementById("src").value`), /second tab/);
+    assert.deepEqual(await other(), ["main.c, 2 lines"]);
+    await page.run(`{ const e = document.getElementById("examples"); e.value = e.querySelector("optgroup option").value; e.dispatchEvent(new Event("change")); }`);
+    await page.wait(`document.getElementById("ask").open`);
+    await page.run(`T.click("#ask-yes")`);
+    await page.wait(`document.getElementById("src").value.includes("first tab")`, 3000);
+    await kept("first tab");
+    await visit();
+    assert.deepEqual(await other(), [], "nothing is offered twice");
+    // nonsense in the store
+    await page.run(`localStorage.setItem("cc.tabs", '[{"id":1},{"id":"x","files":[{"name":"a.c"}]},null]')`);
+    await visit();
+    assert.deepEqual(await other(), []);
+    const bad = page.logs.filter((l) => /^(EXCEPTION|error)/.test(l) && !/favicon|cloudflareinsights|Executing inline script violates|\/u\/m\.js/.test(l));      // u/m.js: the analytics script, only on the real server
+    assert.deepEqual(bad, []);
+    console.log("[tabs] OK");
+    return true;
+  } catch (e) {
+    console.log(`[tabs] FAILED: ${e.message}`);
+    console.log(page.logs.slice(-8).join("\n"));
     return false;
   } finally { await page.close().catch(() => {}); }
 }
@@ -1081,6 +1153,7 @@ if (which === "theme" || which === "all") ok = (await theme()) && ok;
 if (which === "format" || which === "all") ok = (await formatting()) && ok;
 if (which === "details" || which === "all") ok = (await details()) && ok;
 if (which === "windows" || which === "all") ok = (await windows()) && ok;
+if (which === "tabs" || which === "all") ok = (await tabs()) && ok;
 if (which === "resources" || which === "all") ok = (await resources()) && ok;
 if (which === "history" || which === "all") {
   ok = (await history("history-gcc", "", "gcc")) && ok;

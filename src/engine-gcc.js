@@ -685,6 +685,21 @@ export class GccEngine {
     finally { mi.send(`-var-delete ${v.name}`).catch(() => {}); }
   }
 
+  // The first MAX_KIDS elements of a long array, as an array of their own: asked for the parts of the whole one, gdb
+  // makes an object for each (500,000: half a minute), however few it is to list. Rows too wide for gdb's
+  // max-value-size: as many as fit, null when not even one does. An array gdb cannot cut (in a register) stays whole.
+  async #slice(v, expr, at) {
+    const path = expr || (await this.mi.send(`-var-info-path-expression ${v.name}`)).path_expr;
+    const cut = (count) => this.mi.send(`-var-create ${at} - * ${miQuote(`(${path})[0]@${count}`)}`);
+    try { return await cut(MAX_KIDS); }
+    catch (e) {
+      const bytes = +(/requires (\d+) bytes, which is more than max-value-size/.exec(e.message) || [])[1];
+      if (!bytes) return v;
+      const fit = Math.floor(MAX_KIDS * 65536 / bytes);      // gdb's default limit
+      return fit ? cut(fit) : null;
+    }
+  }
+
   async #node(v, name, expr, at, depth) {
     const type = v.type || "", node = { name, type, value: v.value ?? "" };
     const n = +v.numchild || 0;
@@ -692,8 +707,10 @@ export class GccEngine {
     if (text && expr) node.value = await this.mi.send(`-data-evaluate-expression ${at} ${miQuote(expr)}`).then((r) => r.value, () => node.value);     // "Hello" instead of [20]
     // no parts, deep enough, or a char pointer (its value already shows the text)
     if (!n || depth >= MAX_DEPTH || /\bchar \*$/.test(type)) return node;
-    const kids = (await this.mi.send(`-var-list-children --all-values ${miQuote(v.name)} 0 ${MAX_KIDS}`)).children || [];
+    const part = n > MAX_KIDS && /^\[\d+\]$/.test(v.value) ? await this.#slice(v, expr, at) : v;
+    const kids = part ? (await this.mi.send(`-var-list-children --all-values ${miQuote(part.name)} 0 ${MAX_KIDS}`)).children || [] : [];
     node.kids = await Promise.all(kids.map((c) => this.#node(c, c.exp, "", at, depth + 1)));
+    if (part && part !== v) this.mi.send(`-var-delete ${part.name}`).catch(() => {});
     if (n > kids.length) node.kids.push({ name: "…", type: "", value: `${n - kids.length} more` });
     if (/^[[{]/.test(node.value)) { node.value = ""; node.st = kids.some((c) => !/^\d+$/.test(c.exp)); }    // an array or struct is its parts
     return node;

@@ -232,7 +232,8 @@ arrives: in the first moments of a session GDB is busy starting the program, and
 
 - `-stack-list-variables --simple-values` lists arguments and locals of a frame. A plain value is used as it is.
 - Anything with parts (array, struct, pointer) is opened with a variable object: `-var-create`, then
-  `-var-list-children --all-values`, recursively, at most 100 children per node and 3 levels deep, then
+  `-var-list-children --all-values`, recursively, at most 100 children per node and 3 levels deep (of a longer array gdb gets a slice, `(a)[0]@100`: it makes an
+  object for every element otherwise), then
   `-var-delete`.
 - A `char` array is shown as text, by asking `-data-evaluate-expression` for it. A `char *` already shows its text.
 - A watch is the same tree, built for the expression you typed, in the frame you selected. When `-var-create`
@@ -304,8 +305,12 @@ None of it touches the page, so the same file runs under Node in the tests.
   open tab gets its own code back after a reload) and to `localStorage` (what a new tab opens):
 
 ```
-{ files: [{ name, text }], cur, bps: [{ file, line }], watches: ["t[i]"], flags, bottom }
+{ id, files: [{ name, text }], cur, bps: [{ file, line }], watches: ["t[i]"], flags, bottom }
 ```
+
+  The code of the last five tabs is also kept under `cc.tabs`, so the code of a closed tab is not lost to the one saved
+  after it: Examples offers it. A tab holds a browser lock on its `id`; a second tab with the same one (a new tab starts
+  with a copy) finds it taken and gets an id of its own.
 
   The font and the format style are apart from it, under `cc.options`, written at once: a second open tab saves its own
   project over this one, and must not bring the old font back.

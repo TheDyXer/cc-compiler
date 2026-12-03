@@ -41,11 +41,8 @@ The stages can be done in any order.
 
 | What | Where |
 | --- | --- |
-| Big arrays times 1,000 kept stops can use hundreds of MB | `keep()` in `src/app.js` |
-| A local array of hundreds of thousands of elements: every stop of the debugger takes half a minute (`int a[500000]`) | `vars()` in `src/engine-gcc.js` |
-| On a slow line, what was typed before the windows have loaded cannot be undone afterwards | `windows()` in `src/app.js` |
+| A matrix of 100 x 100: every stop of the debugger takes about 3 s (10,000 values are read, though its rows are folded) | `vars()` in `src/engine-gcc.js` |
 | On a phone with a slow line the page jumps once when its styles and scripts have loaded (layout shift 0.31) | `src/style.css`, for stage 5 |
-| Two open tabs with different code: each keeps its own over a reload, but a new visit opens only the one saved last | `save()` in `src/app.js` |
 
 Not a bug: Next line never finishes on `while (1) { n++; }` in Lite. The real gdb does not come back from that line either.
 

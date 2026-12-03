@@ -432,6 +432,27 @@ test("unset: gcc's guesses about values used before they are set, with their lin
   assert.match(d[1].msg, /'x' is used uninitialized/);
 });
 
+// gdb makes an object for every element of an array, however few are asked for: 500,000 took half a minute at every stop
+test("debug: long arrays show their first elements at once, also in a struct, as rows and as pointers", async () => {
+  reset();
+  const src = ["#include <stdio.h>", "struct big { int id; int t[50000]; };", "int main(void)", "{", "    int a[500000];", "    struct big b;", "    int m[300][300];",
+    "    char *names[1000];", "    static int wide[200][20000];", "    a[0] = 7; a[99] = 8; b.id = 1; b.t[3] = 9; m[2][1] = 5; names[0] = \"Ada\"; wide[0][0] = 1;", "    return a[0];", "}", ""].join("\n");
+  assert.equal((await eng.build([{ name: "main.c", text: src }])).ok, true);
+  await eng.start("continue", [{ file: "main.c", line: 11 }]);
+  assert.equal((await next(["paused", "exited", "error"])).line, 11);
+  const t0 = Date.now(), v = await eng.vars(0), took = Date.now() - t0;
+  const at = (name) => v.locals.find((n) => n.name === name);
+  assert.deepEqual([at("a").type, at("a").kids.length, at("a").kids[0].value, at("a").kids[99].value, at("a").kids[100].value], ["int [500000]", 101, "7", "8", "499900 more"]);
+  assert.deepEqual([at("a").kids[99].name, at("a").value, at("a").st], ["99", "", false]);
+  assert.deepEqual(at("b").kids[1].kids.slice(3, 4).map((k) => [k.name, k.value]), [["3", "9"]]);
+  assert.equal(at("b").kids[1].kids.at(-1).value, "49900 more");
+  assert.equal(at("m").kids[2].kids[1].value, "5");
+  assert.match(at("names").kids[0].value, /"Ada"$/);
+  assert.equal((await eng.watch("a")).kids[0].value, "7", "a watch as well");
+  assert.ok(took < 8000, `the variables took ${took} ms`);
+  await eng.stop();
+});
+
 test("the user's gcc options are used, and the defaults accept pre-C99 habits as gcc 13 does", async () => {
   const old = [{ name: "main.c", text: "#include <stdio.h>\nvoid show();\nmain()\n{\n    show(5);\n    return 0;\n}\nvoid show(int n) { printf(\"%d\\n\", n); }\n" }];
   let b = await eng.build(old);
