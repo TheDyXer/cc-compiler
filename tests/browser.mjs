@@ -659,6 +659,7 @@ async function windows() {
       for (let i = 0; i < presses; i++) await key("ArrowLeft", 37, 8);
       const pane = Math.round(await width(".editor-pane"));
       assert.deepEqual(await cut(), [], `a code window of ${pane} px on a screen of ${w}`);
+      assert.ok(await page.run(`(() => { const box = document.getElementById("tabs"), more = [1, 2, 3, 4].map(() => box.firstElementChild.cloneNode(true)); box.append(...more); const n = box.clientWidth; more.forEach((m) => m.remove()); return n; })()`) >= 178, "five files: room for about three of them");
       if (presses) assert.ok(pane < 700, `${pane} px is narrow`);
     }
     await page.shot(`${shots}windows-narrow-code.png`);
@@ -848,7 +849,7 @@ async function hints() {
   const loaded = async (n) => { await page.wait(`typeof T === "undefined" && document.readyState === "complete" && document.querySelectorAll("#dock .dv-tab").length === ${n}`, 20000); await page.run(HELPERS); await page.wait(`T.chip().startsWith("gcc|")`, 90000); };
   try {
     // off: nothing on the page shows it, and the window cannot be opened
-    const option = async (on) => { await page.run(`T.click("#opts-btn"); document.getElementById("hints-on").checked = ${on}; document.querySelector('#opts button[value="save"]').click()`); await page.wait(`!document.getElementById("opts").open`, 3000); };
+    const option = (on) => page.run(`new Promise((ok) => { document.getElementById("opts").addEventListener("close", () => ok(), { once: true }); T.click("#opts-btn"); document.getElementById("hints-on").checked = ${on}; document.querySelector('#opts button[value="save"]').click(); })`);
     const tabs = () => page.run(`[...document.querySelectorAll("#dock .dv-tab")].map((e) => e.dataset.tabPanelId).join(" ")`);
     const seen = () => page.run(`(() => { T.click("#wins-btn"); const w = !!document.querySelector('[data-win="hints"]'); document.getElementById("wins").close(); T.click("#help-btn"); const h = document.getElementById("hint-help").checkVisibility(); document.getElementById("help").close(); return [w, h, document.getElementById("hint-go").checkVisibility()]; })()`);
     const front = (id) => page.run(`document.querySelector('.dv-tab[data-tab-panel-id="${id}"]').getAttribute("aria-selected")`);
@@ -926,27 +927,36 @@ async function hints() {
     await page.wait(`document.querySelectorAll("#dock .dv-tab").length === 9`, 3000);
     assert.equal(asked.length, n, "nothing was asked meanwhile");
 
-    // a window the user put in front of the watches is not the hints: the debugger leaves it
+    // a window that shares its place with the watches and is not the hints: the debugger leaves it in front
     await page.run(`T.click("#wins-btn"); document.querySelector('[data-win="hints"]').click(); document.getElementById("wins").close()`);
-    await page.run(`(() => { const d = new DataTransfer(), a = document.querySelector('.dv-tab[data-tab-panel-id="watches"]'), b = document.getElementById("src"), r = b.getBoundingClientRect(), at = { bubbles: true, cancelable: true, dataTransfer: d, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 }; a.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer: d })); return new Promise((ok) => setTimeout(() => { for (const type of ["dragenter", "dragover", "drop"]) b.dispatchEvent(new DragEvent(type, at)); a.dispatchEvent(new DragEvent("dragend", { bubbles: true, dataTransfer: d })); ok(); }, 60)); })()`);
-    await page.run(`document.querySelector('.dv-tab[data-tab-panel-id="editor"]').dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }))`);
+    await page.run(`(() => { const a = document.querySelector('.dv-tab[data-tab-panel-id="watches"]'), b = document.getElementById("out"), r = b.getBoundingClientRect(), dataTransfer = new DataTransfer(); for (const [el, type] of [[a, "dragstart"], [b, "dragenter"], [b, "dragover"], [b, "drop"], [a, "dragend"]]) el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 })); })()`);
+    assert.equal(await page.run(`document.querySelector('.dv-tab[data-tab-panel-id="watches"]').closest(".dv-groupview") === document.querySelector('.dv-tab[data-tab-panel-id="console"]').closest(".dv-groupview")`), true, "watches and console share a place");
     await page.run(`T.key("F7")`);
     await page.wait(`/^Paused/.test(T.state())`, 90000);
-    assert.equal(await front("editor"), "true", "the code stays in front");
+    assert.equal(await front("console"), "true", "the console stays in front");
     await page.run(`T.key("F8", { shiftKey: true }); T.click("#wins-btn"); T.click("#wins-reset")`);
     await page.run(`document.querySelector('.dv-tab[data-tab-panel-id="hints"]').dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }))`);
 
     // Stop while gcc is still at it: gcc ends, nothing is sent, the status line says nothing
-    await page.run(`T.setCode("int main(void)\\n{\\n    return 0;\\n}\\n"); T.click("#hint-go"); T.click("#hint-go")`);
+    reply = "Look at `x`.";
+    await ask();
+    const before = asked.length;
+    await page.run(`T.setCode("int main(void)\\n{\\n    return 0;\\n}\\n"); document.getElementById("hint-q").value = "why?"; T.click("#hint-go"); T.click("#hint-go")`);
     await page.wait(`document.getElementById("hint-go").textContent === "Hint"`, 10000);
-    assert.deepEqual([await says(), asked.filter((a) => a !== "models").length], ["", asked.slice(0, n).filter((a) => a !== "models").length]);
-    // a new project ends the hints of the old one
-    reply = "word ".repeat(120);
+    assert.deepEqual([await says(), asked.length], ["", before]);
+    assert.equal(await page.run(`document.getElementById("hint-q").value`), "why?", "the question is still there to send");
+    await page.run(`document.getElementById("hint-q").value = ""`);
+    // a new project ends the hints of the old one, and the model (which would think for 7 seconds here)
+    reply = "<think>" + "hmm ".repeat(2500);
+    const hinted = () => asked.filter((a) => a !== "models").length, sent = hinted(), ended = closed;
     await page.run(`T.click("#hint-go")`);
-    await page.wait(`/word word/.test(document.querySelector("#hint-log > div:last-child")?.innerText)`, 20000);
+    for (let i = 0; i < 100 && hinted() === sent; i++) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(hinted(), sent + 1);
     await page.run(`T.click("#new-btn"); document.getElementById("ask").returnValue = ""; T.click("#ask-yes")`);
     await page.wait(`document.getElementById("hint-log").children.length === 1 && document.getElementById("hint-go").textContent === "Hint"`, 5000);
     assert.deepEqual(await page.run(`[document.getElementById("hint-task").value, document.getElementById("hint-say").textContent]`), ["", ""]);
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(closed, ended + 1, "the server heard it");
     // on a phone it is a tab like the others
     await page.size(390, 844, true);
     await page.wait(`!document.body.classList.contains("docked")`, 5000);
