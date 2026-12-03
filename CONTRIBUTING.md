@@ -43,6 +43,7 @@ like; to suggest a better shared set-up, change `contributor-setup/`.
 | `src/dock.js` | The windows of a wide screen (Dockview) |
 | `src/look.js`, `src/pointers.js`, `src/gdb-look.js` | Pointers, Memory and the arrows at the code; what a pointer points to (pure functions); the part inside gdb |
 | `src/heap.js` | What the heap tracker's log means (Resources); the tracker itself is in `src/engine-gcc.js` |
+| `src/hint.js` | Hints from a language model on the visitor's own computer |
 | `src/term.js`, `src/sw.js`, `src/examples.js` | Console text, service worker, the example programs |
 | `src/doc.html`, `docs/*.md`, `src/licenses.html` | The site's other pages |
 | `image/` | Builds the disk images (Alpine + gcc + gdb; the C++ page's extra one). Only needed to change what is inside them |

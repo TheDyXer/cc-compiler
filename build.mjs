@@ -28,7 +28,7 @@ mkdirSync(site + "img", { recursive: true });
 // The page's own scripts and styles go into b/<id>/, where <id> is a hash of their content: index.html (never
 // cached) names the folder, everything inside may be kept for good. Without this, Cloudflare gives browsers
 // an hour to keep a .js file, and a visitor could run an old app.js against a new image for that hour.
-const PAGE = ["theme.css", "theme.js", "style.css", "app.js", "term.js", "format.js", "mi.js", "engine-gcc.js", "engine-lite.js", "examples.js", "vm.js", "dock.js", "heap.js", "gdb-look.js", "pointers.js", "look.js", "complete.js"];
+const PAGE = ["theme.css", "theme.js", "style.css", "app.js", "term.js", "format.js", "mi.js", "engine-gcc.js", "engine-lite.js", "examples.js", "vm.js", "dock.js", "heap.js", "gdb-look.js", "pointers.js", "look.js", "complete.js", "hint.js"];
 // the window layout of the desktop page (dock.js): this build carries its own styles, the page loads it on a wide screen only
 const dv = root + "node_modules/dockview-core/";
 const dvVersion = JSON.parse(readFileSync(dv + "package.json", "utf8")).version;

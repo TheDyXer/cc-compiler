@@ -347,6 +347,31 @@ body.docked #res { overflow: auto; }
 .newcomer a { color: inherit; font-weight: 600; }
 .newcomer button { margin-left: 6px; padding: 0 5px; border: 0; background: none; color: inherit; cursor: pointer; }
 
+/* ---------- hints: a local language model helps to think ---------- */
+.hints { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; background: var(--sheet); font: 13px/1.5 var(--ui); }
+.hints > label { padding: 8px 12px 4px; color: var(--muted); font-size: 12px; }
+#hint-task { flex: none; margin: 0 12px 10px; padding: 6px 8px; border: 1px solid var(--rule); border-radius: 6px; background: var(--sheet); font: inherit; resize: vertical; }
+#hint-log { flex: 1; min-height: 60px; overflow: auto; border-top: 1px solid var(--rule-soft); }
+#hint-log > div { padding: 8px 12px; }
+#hint-log p { margin: 0; max-width: 70ch; overflow-wrap: anywhere; white-space: pre-wrap; }
+#hint-log > .none { padding: 8px 12px; }
+#hint-log > .none:not(:only-child) { display: none; }      /* how it works, until there is a hint */
+#hint-log div > .none { padding: 4px 0 0; }
+#hint-log .q { padding: 8px 12px 0; color: var(--muted); }
+#hint-log code, #hint-log pre { border-radius: 4px; background: var(--paper); font: 12.5px/1.5 var(--mono); }
+#hint-log code { padding: 1px 4px; }
+#hint-log pre { margin: 6px 0; padding: 6px 8px; overflow: auto; }
+#hint-say { margin: 0; padding: 0 12px; color: var(--muted); }
+#hint-say:not(:empty) { padding: 6px 12px; }
+#hint-form { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-top: 1px solid var(--rule); }
+#hint-q { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--rule); border-radius: 6px; }
+#hint-go { justify-items: center; }
+#hint-llm { flex: none; border-top: 1px solid var(--rule-soft); color: var(--muted); font-size: 12px; }
+#hint-llm summary { padding: 6px 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+#hint-llm label { display: block; padding: 4px 12px 2px; }
+#hint-llm input, #hint-llm select { width: calc(100% - 24px); margin: 0 12px; padding: 4px 8px; border: 1px solid var(--rule); border-radius: 6px; background: var(--sheet); color: var(--ink); font: 12.5px/1.4 var(--mono); }
+#hint-llm p { margin: 0; padding: 8px 12px; }
+
 /* ---------- phones: a narrow screen, or a low one that is touched. theme.js says so (class phone on <html>) before anything is
    drawn; a window of its own in the browser may be as narrow, and is none ---------- */
 #tab-side, .syms { display: none; }
@@ -418,7 +443,7 @@ html.phone, .phone body { height: 100%; overflow: hidden; overscroll-behavior: n
 .phone .syms button { flex: none; min-width: 36px; height: 38px; padding: 0 8px; border: 1px solid var(--rule); border-radius: 7px; background: var(--sheet); font: 15px/1 var(--mono); }
 /* iOS zooms into a field with smaller letters */
 @media (pointer: coarse) {
-  .phone .hl, .phone #src, .phone #in, .phone #watch-in, .phone #mem-at, .phone #flags, .phone .rn, .phone dialog select { font-size: 16px; }
+  .phone .hl, .phone #src, .phone #in, .phone #watch-in, .phone #mem-at, .phone #flags, .phone #hints :is(input, textarea, select), .phone .rn, .phone dialog select { font-size: 16px; }
   .phone .tools select { width: 12ch; }
   .phone .text:is(select) { font-size: 16px; }
 }

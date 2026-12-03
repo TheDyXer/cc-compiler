@@ -281,6 +281,7 @@ goes to an outside company. The page loads nothing from other sites.
 | [`src/vm.js`](../src/vm.js) | Boots the kernel and puts the gcc engine on it |
 | [`src/look.js`](../src/look.js), [`src/pointers.js`](../src/pointers.js), [`src/gdb-look.js`](../src/gdb-look.js) | The Pointers and Memory windows; what a pointer points to, in words; the part that runs inside GDB |
 | [`src/heap.js`](../src/heap.js) | What the notes about `malloc` and `free` mean: blocks, memory per line, blocks no pointer reaches |
+| [`src/hint.js`](../src/hint.js) | Hints: what a language model on your own computer is told, and how little of its answer is shown |
 | [`src/dock.js`](../src/dock.js) | On a wide screen, the windows you can drag, stack, split, float and resize ([Dockview](https://github.com/dockview/dockview)) |
 | [`src/engine-lite.js`](../src/engine-lite.js), [`vendor/cc-lite.js`](../vendor/cc-lite.js) | The fallback interpreter and its adapter |
 | [`src/sw.js`](../src/sw.js) | The service worker |

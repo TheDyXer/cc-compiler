@@ -24,6 +24,7 @@ names it; until then it is free.
 | 2026-12-03 | Stage 5, phones: one screen, only the keys that matter, variables next to the code, signs above the keyboard, sideways |
 | 2026-12-03 | Stage 6: a Build can be cancelled, format on save, more fonts, a panel in a browser window of its own, docs for Visualize and looking back |
 | 2026-12-03 | Stage 7: one gdb for all sessions (the next Debug starts in 0.3 s, not 1.5), CPU cores as a choice in Options, C++ at [cc.colombus.fun/cpp](https://cc.colombus.fun/cpp/) |
+| 2026-12-03 | Hints: a language model on the visitor's own computer (LM Studio, Ollama) helps to think and does not write the code; an option, off at first (by oOXenonTitareOo) |
 
 ## Next
 

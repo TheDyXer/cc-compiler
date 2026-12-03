@@ -114,6 +114,7 @@
       <button role="tab" id="tab-res" aria-selected="false" aria-controls="res">Resources</button>
       <button role="tab" id="tab-ptrs" aria-selected="false" aria-controls="ptrs">Pointers</button>
       <button role="tab" id="tab-mem" aria-selected="false" aria-controls="mem">Memory</button>
+      <button role="tab" id="tab-hints" aria-selected="false" aria-controls="hints" hidden>Hints</button>
     </div>
     <div class="console" id="console" role="tabpanel" aria-labelledby="tab-console">
       <pre id="out" aria-live="off"></pre>
@@ -137,6 +138,25 @@
         <span><button class="text" id="mem-up" title="256 bytes up">▲ Up</button><button class="text" id="mem-down" title="256 bytes down">▼ Down</button></span></div>
       <div id="mem-body"></div>
     </div>
+    <div class="hints" id="hints" role="tabpanel" aria-labelledby="tab-hints" hidden>
+      <label for="hint-task">Your task</label>
+      <textarea id="hint-task" rows="2" placeholder="What should your program do?"></textarea>
+      <div id="hint-log" role="log" aria-label="Hints" tabindex="0"><p class="none">Write what your program should do, then press Hint. A language model on your own computer reads your code and tells you what to think about next. Writing the code stays your job.</p></div>
+      <p id="hint-say" role="status"></p>
+      <form id="hint-form">
+        <input id="hint-q" aria-label="Your question" autocomplete="off" placeholder="Ask something, or just press Hint">
+        <button class="key go" id="hint-go">Hint</button>
+      </form>
+      <details id="hint-llm">
+        <summary>Local LLM: <span id="hint-name">not connected yet</span></summary>
+        <label for="hint-at">Address</label>
+        <input id="hint-at" list="hint-ats" spellcheck="false" autocomplete="off">
+        <datalist id="hint-ats"><option value="http://127.0.0.1:1234">LM Studio</option><option value="http://127.0.0.1:11434">Ollama</option></datalist>
+        <label for="hint-model">Model</label>
+        <select id="hint-model"></select>
+        <p>Start the server of LM Studio or Ollama on this computer. Your task and code go there and nowhere else; models that run in Ollama's cloud are left out.</p>
+      </details>
+    </div>
   </section>
   <div id="dock"></div>
 </main>
@@ -154,6 +174,10 @@
   </ol>
   <h3>Your files</h3>
   <p>Press New and paste the code, or use Open files. The + adds a file, a double-click on a tab renames it. Every .c file is compiled; a .h file is used where a <code>#include "name.h"</code> names it. Format (Shift+Alt+F) tidies the spacing of the open file and changes nothing else; its style and the font are in Options. While you type, a list suggests names that exist at that place, with their types, as GCC knows them (in C++, the words of your files and of the language): the arrow keys choose, Enter or Tab takes one, Esc closes the list, Ctrl+Space opens it. Your work is kept in this browser and is never uploaded.</p>
+  <div id="hint-help" hidden>
+  <h3>Hints</h3>
+  <p>Hints, next to Watches, is for when you are stuck. A language model that runs on your own computer (LM Studio or Ollama) reads your task, your code and what GCC says about it, and answers with a short hint. It does not write the program for you, also when you ask it to. It can be wrong: GCC and GDB decide.</p>
+  </div>
   <h3>Memory</h3>
   <p>Resources, next to Build messages, shows, once you tick Track memory there, what your program got with <code>malloc</code> and gave back with <code>free</code>: per line, now and in total, and every block with what became of it. A block that no pointer reaches any more is marked while you step. A click on a line goes there. While it is ticked, a small note-taker of this site is linked into your program; without it, nothing is. It also lists the values gcc thinks are used before they are set. It needs the real GCC, not the Lite interpreter.</p>
   <p>Pointers lists every pointer while the program is paused, and what it points to: a variable, a block from <code>malloc</code>, freed memory, nothing. Arrows in the code draws the same at the lines; Picture draws functions and blocks as boxes. Memory shows the bytes themselves: type a variable or an address and press Go; two hex digits change a byte.</p>
@@ -195,6 +219,8 @@
       <option value="google">Google (2 spaces, 80 columns)</option>
     </select>
     <label class="tick"><input type="checkbox" id="onsave"> Format a source file when Save file is pressed</label>
+    <label class="tick"><input type="checkbox" id="hints-on"> Hints from a language model on this computer</label>
+    <p class="fine">Adds a Hints window, for when you are stuck. It needs LM Studio or Ollama on this computer; your code goes only there, and only when you press Hint.</p>
     <div id="gcc-opts">
     <label for="cpus">CPU cores of the Linux in this tab</label>
     <select id="cpus">

@@ -9,6 +9,7 @@ import { startDock, TITLES } from "./dock.js";
 import { startSuggest } from "./complete.js";
 import { heapState, perLine, checkLost, NO_LOST, bytes } from "./heap.js";
 import { lookWindows } from "./look.js";
+import { models, messages, answer, clip } from "./hint.js";
 
 // found once: a window of its own in the browser (dock.js) takes its elements out of this document
 const els = new Map([...document.querySelectorAll("[id]")].map((e) => [e.id, e]));
@@ -63,7 +64,7 @@ let rec = 0;                     // steps Visualize may still keep; 0 = not reco
 let turn = 0;                    // when Visualize last let the page draw (performance.now())
 let bpsLater = false;            // breakpoints changed while Visualize recorded: they reach the debugger when it ends
 
-function fresh(files) { return { files: files.map((f) => ({ name: f.name, text: f.text })), cur: 0, bps: [], watches: [], flags: DEFAULT_FLAGS, bottom: Math.round(innerWidth > 820 ? Math.min(210, Math.max(130, innerHeight * 0.27)) : Math.max(130, innerHeight * 0.36)), gut: 62, layout: null, memo: "now", track: false, arrows: "", ptrview: "list", tab: "", when: 0 }; }
+function fresh(files) { return { files: files.map((f) => ({ name: f.name, text: f.text })), cur: 0, bps: [], watches: [], flags: DEFAULT_FLAGS, bottom: Math.round(innerWidth > 820 ? Math.min(210, Math.max(130, innerHeight * 0.27)) : Math.max(130, innerHeight * 0.36)), gut: 62, layout: null, memo: "now", track: false, arrows: "", ptrview: "list", task: "", tab: "", when: 0 }; }
 // what was stored, with everything in it checked; null: no project
 function clean(s) {
   if (!s || !Array.isArray(s.files) || !s.files.length || !s.files.every((f) => f && typeof f.name === "string" && typeof f.text === "string")) return null;
@@ -80,6 +81,7 @@ function clean(s) {
     track: s.track === true,
     arrows: ["wires", "names"].includes(s.arrows) ? s.arrows : "",
     ptrview: s.ptrview === "pic" ? "pic" : "list",
+    task: typeof s.task === "string" ? s.task : "",
     tab: typeof s.tab === "string" ? s.tab : "", when: s.when > 0 ? s.when : 0,      // which tab it is from, and when it was last saved (see "other tabs")
   };
 }
@@ -94,14 +96,17 @@ function load() {
 const FONTS = { vscode: 'Consolas, Menlo, Monaco, "Droid Sans Mono", "Courier New", monospace' };
 for (const f of ["Cascadia Code", "Consolas", "Courier New", "DejaVu Sans Mono", "Fira Code", "Hack", "IBM Plex Mono", "JetBrains Mono", "Lucida Console", "Menlo", "Monaco", "Roboto Mono", "SF Mono", "Source Code Pro", "Ubuntu Mono"]) FONTS[f] = `"${f}", monospace`;
 const CPUS = [1, 2, 4];
-const look = { font: "", style: "allman", onsave: false, cpus: 1 };
+const look = { font: "", style: "allman", onsave: false, cpus: 1, hints: false, llm: "http://127.0.0.1:1234", model: "" };
 try {
   const o = JSON.parse(localStorage.getItem("cc.options")) || {};
   if (Object.keys(FONTS).includes(o.font)) look.font = o.font;
   if (Object.keys(STYLES).includes(o.style)) look.style = o.style;
   if (CPUS.includes(o.cpus)) look.cpus = o.cpus;
   look.onsave = o.onsave === true;
+  look.hints = o.hints === true;
+  for (const k of ["llm", "model"]) if (typeof o[k] === "string") look[k] = o[k];      // hint.js looks at the address before anything is sent
 } catch (e) { /* nothing readable stored: the standard ones */ }
+function saveLook() { try { localStorage.setItem("cc.options", JSON.stringify(look)); } catch (e) { /* storage full or off: they hold for this visit */ } }
 let saveTimer = 0, named = null;      // named: this tab knows its name (startTab())
 function save() {
   clearTimeout(saveTimer);
@@ -211,7 +216,7 @@ $("tabs").addEventListener("keydown", (e) => {
 function replaceProject(files, more) {
   st = Object.assign(fresh(files), { watches: st.watches, bottom: st.bottom, flags: st.flags, gut: st.gut, layout: st.layout, memo: st.memo, track: st.track, arrows: st.arrows, ptrview: st.ptrview, tab: st.tab }, more);
   built = null; marks = new Map();
-  forget();
+  forget(); newTask();
   renderTabs(); loadEditor(); renderBuild(); renderWatches(); save();
   setState("Ready");
 }
@@ -281,7 +286,7 @@ function openOther() {
   if (active || working) { setState("Press Stop first: the code cannot change while a program runs", "err"); return; }
   const p = others().find((x) => x.tab === $("notice").dataset.tab), now = { ...st, tab: newTab() };
   if (p) {
-    replaceProject(p.files, { cur: p.cur, bps: p.bps, watches: p.watches, flags: p.flags });
+    replaceProject(p.files, { cur: p.cur, bps: p.bps, watches: p.watches, flags: p.flags, task: p.task });
     setOthers(others().filter((x) => x.tab !== p.tab), now);      // the code that was open takes its place
   }
   offerOther();
@@ -594,19 +599,14 @@ function fail(e) {
 }
 
 // ---------- build ----------
-async function build() {
-  if (active) endSession("Stopped");
-  const eng = await getEngine();
-  if (!eng) return false;
-  setState("Building…", "run");
-  $("newcomer").hidden = true;
+// gcc over the code as it is, and its messages onto the page; false: cancelled
+async function compile() {
   building = true; refresh();
-  try { built = await eng.build(st.files, st.flags, st.track); } finally { building = false; refresh(); }
+  try { built = await engine.build(st.files, st.flags, st.track); } finally { building = false; refresh(); }
   marks = new Map();
   if (built.cancelled) {
     built = null;
     renderBuild(); renderGutter();
-    setState("Build cancelled");
     return false;
   }
   for (const d of built.diags) {
@@ -616,6 +616,14 @@ async function build() {
   }
   renderBuild(); renderGutter();
   checkUnset();
+  return true;
+}
+async function build() {
+  if (active) endSession("Stopped");
+  if (!(await getEngine())) return false;
+  setState("Building…", "run");
+  $("newcomer").hidden = true;
+  if (!(await compile())) { setState("Build cancelled"); return false; }
   const errors = built.diags.filter((d) => d.sev === "error"), w = built.diags.filter((d) => d.sev === "warning").length;
   if (!built.ok) {
     const first = errors.find((d) => d.file && d.line > 0) || errors[0];
@@ -641,7 +649,7 @@ $("build").addEventListener("click", (e) => {
 });
 // the console and the build messages share the bottom: tabs of their own, or windows of their own (dock.js)
 let bottomOn = "console";
-const BOTTOM = ["console", "build", "res", "ptrs", "mem"];
+const BOTTOM = ["console", "build", "res", "ptrs", "mem", "hints"];
 const narrow = matchMedia("(max-width: 820px), (max-height: 480px) and (pointer: coarse)");      // a phone, as in theme.js
 let picked = false;              // on a phone: the person chose a panel in this run, so it is not changed for them
 // on a phone the variables share the place with the console: what is looked at now comes up by itself
@@ -706,6 +714,7 @@ async function start(mode) {
   // the engine says "running" itself once the program is; the first Debug of a visit first fetches gdb (a few seconds)
   setState(mode === "run" ? "Starting the program…" : "Starting the debugger…", "run");
   if (mode === "run") $("in").focus({ preventScroll: true });
+  else dock?.uncover("watches", "hints");
   await engine.start(rec ? "step" : mode, st.bps);
 }
 function endSession(text, kind) {
@@ -1035,6 +1044,93 @@ function renderMemo() {
   looks.draw();
 }
 
+// ---------- hints: a language model on this computer helps to think (hint.js) ----------
+let said = [];                   // the questions and hints of this task, as chat messages
+let asking = null;               // stops the answer that is coming; null: none is
+const hintSay = (text) => { $("hint-say").textContent = text; };
+const hintName = () => { $("hint-name").textContent = look.model || "not connected yet"; };
+function newTask() { asking?.abort(); asking = null; said = []; $("hint-task").value = st.task; $("hint-log").replaceChildren($("hint-log").firstElementChild); hintSay(""); hintIdle(); }
+function hintIdle() { $("hint-go").textContent = "Hint"; $("hint-log").setAttribute("aria-busy", "false"); }
+// an option, off until somebody ticks it: until then nothing on the page shows it, and nothing is asked of an LLM
+function showHints() {
+  $("tab-hints").hidden = $("hint-help").hidden = !look.hints;
+  if (look.hints) return;
+  asking?.abort();
+  dock?.close("hints");
+  if (bottomOn === "hints") showBottom("console");
+}
+$("hint-at").value = look.llm;
+hintName();
+$("hint-task").addEventListener("input", (e) => { st.task = e.target.value; save(); });
+$("hint-at").addEventListener("change", () => { $("hint-model").replaceChildren(); look.llm = $("hint-at").value.trim(); connect().catch(noLlm); });
+$("hint-model").addEventListener("change", (e) => { look.model = e.target.value; hintName(); saveLook(); });
+$("hint-llm").addEventListener("toggle", (e) => { if (e.target.open && !$("hint-model").value) connect().catch(noLlm); });
+// nothing is asked of the LLM's server before the visitor wants it: the browser may put a question of its own
+async function connect(signal) {
+  const names = await models(look.llm, signal);
+  if (!names.length) throw new Error("The server answers, but it has no chat model on this computer yet. Load one in LM Studio, or run: ollama pull qwen3");
+  if (!names.includes(look.model)) look.model = names[0];
+  $("hint-model").replaceChildren(...names.map((n) => new Option(n, n, false, n === look.model)));
+  hintName(); saveLook(); hintSay("");
+}
+// fetch gives one and the same error for a server that is off and for one that may not be asked
+function noLlm(e) {
+  hintSay(!(e instanceof TypeError) ? e.message : `No answer from ${look.llm}. Is the server of LM Studio or Ollama running? It also has to allow this page: in LM Studio switch on "Enable CORS" in the server settings (every website you visit can use it then, so switch it off afterwards), for Ollama set OLLAMA_ORIGINS=${location.origin}. If the browser asks whether this page may reach apps on this computer, allow it.`);
+}
+// text from the model goes into the page as text only
+function drawHint(box, parts) {
+  box.replaceChildren(...parts.map((p) => {
+    const el = document.createElement(p.code ? "pre" : "p");
+    el.append(...(p.code ? [p.text] : p.text.split("`").map((t, i) => (i % 2 ? Object.assign(document.createElement("code"), { textContent: t }) : t))));
+    return el;
+  }));
+}
+// gcc's messages for exactly this code; null: not known; false: cancelled
+async function verdict(signal) {
+  if (active) return built ? built.diags : null;      // the code cannot change while a program runs
+  if (working || !engine) return null;
+  const cancel = () => engine.cancel?.();
+  working = true;
+  signal.addEventListener("abort", cancel);
+  try { return (await compile()) && built.diags; } catch (e) { fail(e); return false; } finally { signal.removeEventListener("abort", cancel); working = false; renderHist(); }
+}
+$("hint-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (asking) { asking.abort(); return; }
+  const me = asking = new AbortController(), log = $("hint-log"), box = document.createElement("div"), question = $("hint-q").value.trim();
+  $("hint-go").textContent = "Stop";
+  log.setAttribute("aria-busy", "true");
+  hintSay("Thinking…");
+  let text = "", shown = { parts: [], full: false }, says = "";
+  try {
+    if (!$("hint-model").value) { await connect(me.signal); hintSay("Thinking…"); }
+    const diags = await verdict(me.signal);
+    if (diags === false || me.signal.aborted) return;
+    if (question) log.append(Object.assign(document.createElement("p"), { className: "q", textContent: question }));
+    log.append(box);
+    $("hint-q").value = "";
+    for await (const piece of answer(look.llm, look.model, messages(st.task, st.files, diags, question, said, CPP ? "C++" : "C"), me.signal)) {
+      shown = clip(text += piece);
+      drawHint(box, shown.parts);
+      if (shown.parts.length) hintSay("");
+      log.scrollTop = log.scrollHeight;
+      if (shown.full) break;
+    }
+    if (shown.full) box.append(Object.assign(document.createElement("p"), { className: "none", textContent: "Cut here. The rest is yours to write." }));
+    if (!shown.parts.length && !shown.full) says = "The model gave no answer. Try again, or choose another one below.";
+  } catch (err) { if (!me.signal.aborted) says = err; } finally {
+    me.abort();            // the model stops writing what nobody reads
+    if (!box.hasChildNodes()) box.remove();
+    if (asking === me) {      // not after a new project, which has its own
+      asking = null;
+      if (shown.parts.length) said.push({ role: "user", content: question || "Give me a hint." }, { role: "assistant", content: shown.parts.map((p) => p.text).join("\n") });
+      if (says instanceof Error) noLlm(says); else hintSay(says);
+      hintIdle();
+      log.scrollTop = log.scrollHeight;
+    }
+  }
+});
+
 // ---------- looking back ----------
 // Every stop is kept as it was on screen. Looking back puts a kept stop into the same variables the page draws from
 // (stop, frames, vars, …) and draws the console again from the log up to that moment. Nothing runs meanwhile.
@@ -1203,7 +1299,7 @@ async function windows() {
       if (narrow.matches || dock) return;          // the window changed size meanwhile
       const typing = document.activeElement;
       document.body.classList.add("docked");      // first: Dockview measures its box
-      dock = startDock(self["dockview-core"], $("dock"), $("shelf"), st.layout, st.bottom, (l) => { st.layout = l; save(); }, newWindow);
+      dock = startDock(self["dockview-core"], $("dock"), $("shelf"), st.layout, st.bottom, (l) => { st.layout = l; save(); }, newWindow, (id) => id !== "hints" || look.hints);
       showBottom(bottomOn);
       dock.title("build", $("tab-build").textContent);
       afterMove(typing);
@@ -1265,7 +1361,7 @@ function newWindow(w) {
 }
 new MutationObserver(() => { for (const w of outside) if (w.closed) outside.delete(w); else { dress(w); w.document.body.classList.add("outside"); } }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "style"] });
 $("wins-btn").addEventListener("click", () => {
-  $("wins-list").innerHTML = '<legend>Show</legend>' + Object.entries(TITLES).filter(([id]) => id !== "editor").map(([id, t]) =>
+  $("wins-list").innerHTML = '<legend>Show</legend>' + Object.entries(TITLES).filter(([id]) => id !== "editor" && (id !== "hints" || look.hints)).map(([id, t]) =>
     `<span><label><input type="checkbox" data-win="${id}"${dock.isOpen(id) ? " checked" : ""}> ${esc(t)}</label><button type="button" class="text" data-pop="${id}" aria-label="${esc(t)}: in a browser window of its own" title="In a browser window of its own">↗</button></span>`).join("");
   $("wins").showModal();
 });
@@ -1299,6 +1395,7 @@ $("opts-btn").addEventListener("click", () => {
   $("lang").value = CPP ? "cpp" : "c";
   for (const id of ["font", "style", "cpus"]) $(id).value = look[id];
   $("onsave").checked = look.onsave;
+  $("hints-on").checked = look.hints;
   $("opts").returnValue = "";
   $("opts").showModal();
 });
@@ -1310,10 +1407,13 @@ $("opts").addEventListener("close", () => {
   st.flags = flags;
   for (const id of ["font", "style"]) look[id] = $(id).value;
   look.onsave = $("onsave").checked;
+  const hints = $("hints-on").checked !== look.hints;
+  look.hints = $("hints-on").checked;
   const restart = cpus !== look.cpus && engine?.name !== "lite";
   look.cpus = cpus;
-  try { localStorage.setItem("cc.options", JSON.stringify(look)); } catch (e) { /* storage full or off: they hold for this visit */ }
+  saveLook();
   setFont(); save();
+  if (hints) { showHints(); if (look.hints) showBottom("hints"); }
   if (($("lang").value === "cpp") !== CPP) { saveNow().then(() => { location.href = CPP ? "/" : "/cpp/"; }); return; }
   if (restart) { saveNow().then(() => location.reload()); return; }      // the cores are there from the start or not at all
   setState("Options saved" + (changed ? ". The gcc options are used from the next Build" : ""));
@@ -1369,6 +1469,8 @@ $("newcomer-x").addEventListener("click", () => { $("newcomer").hidden = true; s
 setFont();
 setBottom(st.bottom);
 setGut(st.gut);
+$("hint-task").value = st.task;
+showHints();
 windows();
 loadEditor(); renderBuild(); refresh();
 named = startTab().catch((e) => console.warn("the code of other tabs is not offered", e));

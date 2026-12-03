@@ -325,7 +325,7 @@ export function parseDiagnostics(text, failed) {
   return diags;
 }
 
-async function* textLines(stream) {
+export async function* textLines(stream) {
   const reader = stream.getReader(), dec = new TextDecoder();
   let rest = "";
   for (;;) {
