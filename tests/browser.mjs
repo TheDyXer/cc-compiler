@@ -1266,6 +1266,182 @@ async function details() {
   return !wrong.length;
 }
 
+// the list of suggestions: typed with real keys, in the gcc engine and in Lite
+async function complete(name, query, engineKind) {
+  const page = await openPage(base + query), wrong = [];
+  const check = async (what, f) => { try { await f(); console.log(`[${name}] ${what}`); } catch (e) { wrong.push(`${what}: ${e.message}`); } };
+  const KEYS = { Enter: 13, Tab: 9, Escape: 27, ArrowDown: 40, ArrowUp: 38, ArrowLeft: 37, Backspace: 8, " ": 32 };
+  const press = async (key, mod = 0) => {
+    const printable = key.length === 1 && !mod, code = KEYS[key] ?? key.toUpperCase().charCodeAt(0);
+    const ev = { key, code: key === " " ? "Space" : undefined, windowsVirtualKeyCode: printable && /[^A-Za-z0-9 ]/.test(key) ? 0 : code, modifiers: mod };
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", ...ev, ...(printable ? { text: key } : key === "Enter" ? { text: "\r" } : {}) });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...ev });
+  };
+  const type = async (text) => { for (const ch of text) await press(ch); };
+  const list = () => page.run(`document.getElementById("sug").hidden ? null : [...document.querySelectorAll("#sug [role=option]")].map((r) => r.querySelector("b").textContent)`);
+  const hint = (w) => page.run(`[...document.querySelectorAll("#sug [role=option]")].filter((r) => r.querySelector("b").textContent === ${JSON.stringify(w)}).map((r) => r.querySelector("span").textContent)[0] ?? null`);
+  const has = (w, ms = 15000) => page.wait(`!document.getElementById("sug").hidden && [...document.querySelectorAll("#sug b")].some((b) => b.textContent === ${JSON.stringify(w)})`, ms);
+  const gone = () => page.wait(`document.getElementById("sug").hidden`, 3000);
+  const value = () => page.run("document.getElementById('src').value");
+  // the code with the caret at |
+  const start = (code) => page.run(`(() => { const s = document.getElementById("src"), c = ${JSON.stringify(code)}, at = c.indexOf("|"); T.setCode(c.replace("|", "")); s.focus(); s.setSelectionRange(at, at); })()`);
+  const NODE = '#include <stdio.h>\ntypedef struct node { int value; struct node *next; } Node;\nint main(void)\n{\n    Node *head = NULL;\n    int counter = 0;\n    { int hidden = 1; }\n    |\n    return 0;\n}\n';
+  try {
+    await page.wait("document.readyState === 'complete'");
+    await page.run(HELPERS);
+    await page.wait(`T.chip().startsWith("${engineKind}|")`, 90000);
+    // the code moves into its window once, a frame after that comes: a key pressed in between goes nowhere
+    await page.wait(`document.querySelector("#dock .dv-dockview")`, 20000);
+    await page.run("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))");
+    await check("two letters open the list, Enter takes the first, one undo brings the letters back", async () => {
+      await start(NODE);
+      await type("c");
+      await new Promise((r) => setTimeout(r, 1200));
+      assert.equal(await list(), null, "one letter");
+      await type("ou");
+      await has("counter");
+      await press("Enter");
+      await gone();
+      assert.match(await value(), /\n    counter\n    return/);
+      await press("z", 2);
+      assert.match(await value(), /\n    cou\n    return/);
+    });
+    await check("the arrows choose, Tab takes; Esc closes; without the list Tab and Enter are themselves again", async () => {
+      await start(NODE);
+      await type("co");
+      await has("const");
+      const all = await list();
+      await press("ArrowDown"); await press("ArrowDown"); await press("ArrowUp");
+      const id = await page.run("document.getElementById('src').getAttribute('aria-activedescendant')");
+      assert.equal(await page.run(`document.getElementById(${JSON.stringify(id)}).querySelector("b").textContent`), all[1]);
+      await press("Tab");
+      assert.ok((await value()).includes("    " + all[1] + "\n"), all[1]);
+      await type(" co");
+      await has("const");
+      await press("Escape");
+      await gone();
+      await press("Enter");
+      assert.match(await value(), / co\n    \n/);
+      await press("Tab");
+      assert.match(await value(), / co\n        \n/);
+      assert.equal(await page.run("document.activeElement.id"), "src");
+    });
+    await check("a word typed to its end: Enter is a new line; nothing in comments and strings; a click and an arrow close", async () => {
+      await start(NODE);
+      await type("con");
+      await has("continue");
+      await type("st");
+      await press("Enter");
+      assert.match(await value(), /\n    const\n    \n/);
+      for (const text of ["// cou", "\"cou"]) { await start(NODE); await type(text); await new Promise((r) => setTimeout(r, 900)); assert.equal(await list(), null, text); }
+      await start(NODE);
+      await type("cou");
+      await has("counter");
+      await press("ArrowLeft");
+      await gone();
+      await start(NODE);
+      await press(" ", 2);          // Ctrl+Space, with nothing typed
+      await has("counter");
+      await page.run(`document.getElementById("src").dispatchEvent(new PointerEvent("pointerdown"))`);
+      await gone();
+      await start(NODE.replace("|", "cou|nt"));
+      await press(" ", 2);          // in a word: all of it is replaced
+      await has("counter");
+      await press("Enter");
+      assert.match(await value(), /\n    counter\n/);
+    });
+    await check("a phone's keyboard, which composes words, and a tap", async () => {
+      await start(NODE);
+      for (const text of ["c", "co", "cou"]) await page.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+      await has("counter");
+      await page.run(`[...document.querySelectorAll("#sug [role=option]")].find((r) => r.textContent.startsWith("counter")).click()`);
+      assert.match(await value(), /\n    counter\n/);
+    });
+    if (engineKind === "gcc") {
+      await check("gcc decides: types, scope, members, headers", async () => {
+        await start(NODE);
+        await type("hi");
+        await new Promise((r) => setTimeout(r, 2500));
+        assert.equal(await list(), null, "hidden is not in scope here");
+        await start(NODE);
+        await type("he");
+        await has("head");
+        await page.wait(`[...document.querySelectorAll("#sug span")].some((s) => s.textContent === "Node *")`, 15000);
+        await press("Enter");
+        await type("->");
+        await has("next");
+        assert.deepEqual(await list(), ["next", "value"]);
+        assert.equal(await hint("value"), "int");
+        await page.shot(shots + name + "-members.png");
+        await type("va");
+        await has("value");
+        await press("Tab");
+        assert.match(await value(), /\n    head->value\n/);
+        await start(NODE);
+        await type("pri");
+        await has("printf");
+        assert.equal(await hint("printf"), "int (const char *, ...)");
+        await page.shot(shots + name + "-header.png");
+        await start("#include <std|\nint main(void) { return 0; }\n");
+        await type("i");
+        await has("stdio.h");
+      });
+      await check("typing at speed, then Build: the list is in nobody's way", async () => {
+        await start(NODE);
+        await type('printf("%d", counter);');
+        await new Promise((r) => setTimeout(r, 1500));
+        assert.equal(await list(), null);
+        assert.match(await value(), /    printf\("%d", counter\);\n/);
+        await type("cou");
+        await page.run(`T.setCode(document.getElementById("src").value.replace("cou\\n", "\\n")); T.key("F9")`);
+        await page.wait(`/^Finished/.test(T.state())`, 30000);
+        assert.match(await page.run("T.out()"), /^0/);
+        assert.equal(await list(), null);
+      });
+      await check("a debugged program: no list while the code is locked", async () => {
+        await page.run(`T.key("F7", { shiftKey: true })`);
+        await page.wait(`/^Paused/.test(T.state())`, 60000);
+        await page.run(`document.getElementById("src").focus()`);
+        await press(" ", 2);
+        await new Promise((r) => setTimeout(r, 1000));
+        assert.equal(await list(), null);
+        await page.run(`T.key("F8", { shiftKey: true })`);
+        await page.wait(`/^Stopped/.test(T.state())`);
+      });
+      await check("the list stays inside the code window: at the bottom, at the right, on a phone", async () => {
+        const inside = () => page.run(`(() => { const a = document.getElementById("sug").getBoundingClientRect(), b = document.getElementById("ed").getBoundingClientRect(); return a.top >= b.top - 1 && a.bottom <= b.bottom + 1 && a.left >= b.left - 1 && a.right <= b.right + 1 && a.height > 20 ? "" : JSON.stringify([a, b]); })()`);
+        const many = "int main(void) { int counter;\n" + "    counter++;\n".repeat(60);
+        for (const [w, h, phone] of [[1366, 768, false], [390, 844, true]]) {
+          await page.size(w, h, phone);
+          await new Promise((r) => setTimeout(r, 800));
+          await start(many + "    |\n}\n");
+          await type("cou");
+          await has("counter");
+          assert.equal(await inside(), "", `bottom, ${w}`);
+          await start("int main(void) { int counter;\n" + " ".repeat(200) + "|\n}\n");
+          await type("cou");
+          await has("counter");
+          assert.equal(await inside(), "", `right, ${w}`);
+          await page.shot(`${shots}${name}-${w}.png`);
+        }
+        await page.run(`document.querySelector("#sug [role=option]").click()`);          // a tap
+        assert.match(await value(), / counter\n/);
+        await page.size(1366, 768);
+      });
+    } else {
+      await check("Lite: the words of the files and of C", async () => {
+        await start(NODE);
+        await type("hi");
+        await has("hidden");
+      });
+    }
+    const errors = page.logs.filter((l) => /EXCEPTION|^error|suggestions/.test(l) && !/favicon|cloudflareinsights|Executing inline script violates|.u.m[.]js/.test(l));
+    if (errors.length) wrong.push("console: " + errors.join(" | "));
+  } catch (e) { wrong.push(e.message); } finally { await page.close().catch(() => {}); }
+  console.log(wrong.length ? `[${name}] FAILED\n  ${wrong.join("\n  ")}` : `[${name}] OK`);
+  return !wrong.length;
+}
+
 let ok = true;
 if (which === "gcc" || which === "all") ok = (await scenario("gcc", "", "gcc")) && ok;
 if (which === "lite" || which === "all") ok = (await scenario("lite", "?engine=lite", "lite")) && ok;
@@ -1273,6 +1449,10 @@ if (which === "rough" || which === "all") ok = (await rough()) && ok;
 if (which === "theme" || which === "all") ok = (await theme()) && ok;
 if (which === "format" || which === "all") ok = (await formatting()) && ok;
 if (which === "details" || which === "all") ok = (await details()) && ok;
+if (which === "complete" || which === "all") {
+  ok = (await complete("complete-gcc", "", "gcc")) && ok;
+  ok = (await complete("complete-lite", "?engine=lite", "lite")) && ok;
+}
 if (which === "windows" || which === "all") ok = (await windows()) && ok;
 if (which === "resources" || which === "all") ok = (await resources()) && ok;
 if (which === "history" || which === "all") {

@@ -8,6 +8,7 @@
 //   pause(), stop(), input(text), eof(), setBreakpoints(bps)
 //   stack() -> [{ fn, args, file, line }]      vars(i) -> { args, locals }      watch(text, i) -> node
 //   heap() -> { events, cut, lost, stack, rss } | null    what a program built with tracking got from malloc and gave back
+//   check(files, name, text, flags, pre) -> { out, err } | null        gcc's messages about a text that is not built (complete.js)
 //   unset(files, flags) -> diags | null        what gcc thinks may be used before it is set
 //   on.output(text), on.state({ state: "running" | "paused" | "exited" | "error", ... })
 import { parseMi, miQuote } from "./mi.js";
@@ -19,6 +20,8 @@ const BIN = "/tmp/prog";
 //   -fpermissive    `main()` without a type, a call without a declaration: warnings, as they were before gcc 14
 //   -fsigned-char   plain char is unsigned on arm64 and signed on a PC; `char c = getchar(); c != EOF` would never end
 export const DEFAULT_FLAGS = "-Wall -std=gnu17 -fpermissive -fsigned-char";
+// for check(): every message, errors only, in gcc's plain form, at the place where a macro is used
+const CHECK = "/tmp/.cc-check", CHECK_FLAGS = ["-w", "-Wno-fatal-errors", "-fmax-errors=0", "-fdiagnostics-plain-output", "-ftrack-macro-expansion=0"];
 const FIXED_FLAGS = ["-g", "-O0", "-fdiagnostics-color=never"];
 const SIGNALS = { 2: "SIGINT", 4: "SIGILL", 6: "SIGABRT", 7: "SIGBUS", 8: "SIGFPE", 9: "SIGKILL", 11: "SIGSEGV", 13: "SIGPIPE", 15: "SIGTERM" };
 const MEANING = { SIGINT: "Interrupt", SIGILL: "Illegal instruction", SIGABRT: "Aborted", SIGBUS: "Bus error", SIGFPE: "Arithmetic exception", SIGKILL: "Killed", SIGSEGV: "Segmentation fault", SIGPIPE: "Broken pipe", SIGTERM: "Terminated" };
@@ -298,6 +301,7 @@ export class GccEngine {
   name = "gcc";
   state = "idle";
   #synced = new Map();  // file name -> the text the guest has
+  #checked = null;      // the same for check()
   #bps = [];            // what the page wants
   #ids = new Map();     // "file:line" -> gdb's breakpoint number
   #frames = [];
@@ -348,6 +352,19 @@ export class GccEngine {
     const r = await this.vm.exec("gcc", args, { cwd: PROJECT });
     const failed = r.exitCode !== 0;
     return { ok: !failed, diags: parseDiagnostics(r.stderr, failed), log: `$ gcc ${args.join(" ")}\n${r.stderr}${r.stdout}` };
+  }
+
+  /** What gcc says about `text` in place of the file `name`: { out, err }. Nothing is built, and the project folder is left
+   *  alone (a Build may be writing it): the other files stand in a folder of their own. pre: only preprocess, show the macros. */
+  async check(files, name, text, flags = DEFAULT_FLAGS, pre = false) {
+    await this.ready;
+    const others = new Map(files.filter((f) => f.name !== name).map((f) => [f.name, f.text])), was = this.#checked ?? new Map();
+    const gone = [...was.keys()].filter((n) => !others.has(n)), changed = [...others].filter(([n, t]) => was.get(n) !== t);
+    if (!this.#checked || gone.length) await this.vm.exec("sh", ["-c", 'mkdir -p "$0" && cd "$0" && rm -f -- "$@"', CHECK, ...gone]);
+    await Promise.all(changed.map(([n, t]) => this.vm.exec("sh", ["-c", 'cat > "$0"', n], { cwd: CHECK, input: t })));
+    this.#checked = others;
+    const r = await this.vm.exec("gcc", [...flags.split(/\s+/).filter(Boolean), ...CHECK_FLAGS, pre ? "-E" : "-fsyntax-only", ...(pre ? ["-dD"] : []), "-x", "c", "-"], { cwd: CHECK, input: text, signal: AbortSignal.timeout(15000) });      // an #include of something endless must not stay
+    return { out: r.stdout, err: r.stderr };
   }
 
   // The project folder in the guest holds exactly the editor's files (and whatever the program wrote next to them).

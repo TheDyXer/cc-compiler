@@ -6,6 +6,7 @@ import { DEFAULT_FLAGS } from "./engine-gcc.js";
 import { EXAMPLES } from "./examples.js";
 import { STYLES, sameCode, follow, load as loadFormatter, format } from "./format.js";
 import { startDock, TITLES } from "./dock.js";
+import { startSuggest } from "./complete.js";
 import { heapState, perLine, checkLost, NO_LOST, bytes } from "./heap.js";
 
 const $ = (id) => document.getElementById(id);
@@ -14,6 +15,7 @@ const STORE = "cc.v1";
 // kept twice: for this tab (two open tabs do not take each other's code at a reload) and for the next new one
 const STORES = ["sessionStorage", "localStorage"];
 const LINE = 21;                 // height of one editor line in px; the CSS has the same number as --lh
+const PAD = 8;                   // above the first line, px; --pad in the CSS
 const HELLO = '#include <stdio.h>\n\nint main(void)\n{\n    printf("Hello!\\n");\n    return 0;\n}\n';
 const FIRST = EXAMPLES[0].files;
 const lineStart = (s, line) => { let a = 0; for (let k = 1; k < line; k++) { const n = s.indexOf("\n", a); if (n < 0) break; a = n + 1; } return a; };
@@ -292,6 +294,7 @@ function highlight(text) {
 }
 let opened = "";                 // the text as it was when its tab was opened: as far back as undo goes
 function loadEditor() {
+  sug.close();
   $("src").value = opened = file().text;
   lines = countLines(file().text);
   paint();
@@ -370,6 +373,7 @@ $("src").addEventListener("input", (e) => {
   f.text = ta.value; lines = n;
   marks.delete(f.name);    // the build messages no longer match this text
   paint(); save(); followCaret();
+  sug.typed(e);
 });
 function typeText(t) {
   const ta = $("src");
@@ -386,8 +390,22 @@ function retype(to) {
   ta.setSelectionRange(0, from.length - same);
   typeText(to.slice(0, to.length - same));
 }
+// the list of suggestions (complete.js) stands in the text's box, so it scrolls along
+const sug = startSuggest({
+  ta: $("src"), list: $("sug"), box: $("ed"), file, files: () => st.files, flags: () => st.flags,
+  free: () => !active && !working,
+  check: (...a) => (engine ? engine.check(...a) : null),
+  insert(from, to, text) { $("src").setSelectionRange(from, to); typeText(text); },
+  place(pos) {
+    const before = $("src").value.slice(0, pos);
+    let col = 0;
+    for (const ch of before.slice(before.lastIndexOf("\n") + 1)) col += ch === "\t" ? 4 - col % 4 : 1;
+    return { x: 12 + col * charW, y: PAD + (countLines(before) - 1) * LINE, line: LINE, width: $("ed").clientWidth - $("gut").offsetWidth };
+  },
+});
 $("src").addEventListener("keydown", (e) => {
   const ta = $("src");
+  if (sug.key(e)) return;
   if (e.key === "Escape") { tabOut = true; return; }       // Esc, then Tab: leave the editor with the keyboard
   if (e.ctrlKey || e.altKey || e.metaKey || ta.readOnly) return;
   if (e.key === "Tab" && !e.shiftKey && !tabOut) { e.preventDefault(); typeText("    "); }
@@ -758,6 +776,7 @@ function refresh() {
   key("pause").disabled = !(busy || rec > 0) || !engine || engine.name !== "gcc";
   key("stop").disabled = !active;
   $("src").readOnly = active;
+  if (active) sug.close();
   document.body.classList.toggle("locked", active);
   wantInput(busy && !!engine && (engine.name !== "lite" || waiting));
   if (busy && waiting) $("in").focus({ preventScroll: true });

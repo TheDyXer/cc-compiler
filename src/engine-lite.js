@@ -72,4 +72,5 @@ export class LiteEngine {
   // the memory tools need the real gcc: the interpreter has no malloc (LITE_LIMITS), and no gcc to ask
   async heap() { return null; }
   async unset() { return null; }
+  async check() { return null; }
 }
