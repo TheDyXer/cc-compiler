@@ -26,6 +26,7 @@ names it; until then it is free.
 | 2026-12-03 | Stage 7: one gdb for all sessions (the next Debug starts in 0.3 s, not 1.5), CPU cores as a choice in Options, C++ at [cc.colombus.fun/cpp](https://cc.colombus.fun/cpp/) |
 | 2026-12-03 | Hints: a language model on the visitor's own computer (LM Studio, Ollama) helps to think and does not write the code; an option, off at first (by oOXenonTitareOo) |
 | 2026-12-03 | Endless recursion under Debug: its crash shows in about a second, not "The debugger stopped" after 100 to 130; gdb lists the newest 200 calls and the Call stack says there are more. Pointers more than 64 calls deep: a pointer to a call not shown says so, and no wrong end of the stack stays for the run |
+| 2026-12-03 | 20 more examples, in groups: C basics, pointers, data structures, three programs with a planted mistake for the debugger and Resources; classes and the standard library on the C++ page |
 
 ## Next
 

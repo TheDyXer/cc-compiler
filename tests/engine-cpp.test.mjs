@@ -86,6 +86,12 @@ test("every example builds without a word, and runs", async () => {
   assert.match((await run(example("input"), "Ann\n2\n1.5\n2.5\n"))[1], /Average: 2\n$/);
   assert.deepEqual(await run(example("words")), [0, "the: 3\nand: 2\nbird: 1\ncat: 1\ndog: 1\n"]);
   assert.deepEqual(await run(example("shapes")), [0, "Circle: 3.14159\nRectangle: 7\nTogether: 10.1416\n"]);
+  assert.deepEqual(await run(example("refs")), [0, "inside swapCopies: a = 2, b = 1\nafter swapCopies:  x = 1, y = 2\nafter swapRefs:    x = 2, y = 1\n2 spaces\n"]);
+  assert.deepEqual(await run(example("fraction")), [0, "1/2 + 1/3 = 5/6\n1/2 * 1/3 = 1/6\n1/2 + 1 = 3/2\n2/4 is the same as 1/2\n"]);
+  assert.deepEqual(await run(example("stack")), [0, "25 16 9 4 1 \nhello world\n"]);
+  assert.deepEqual(await run(example("unique")), [0, "first box is made\nsecond box is made\nthe block ends\nfirst box is gone\nstill here: second box\nsecond box is gone\n"]);
+  assert.deepEqual(await run(example("errors")), [0, "7 / 2 = 3.5\n7 / 0 = error: division by zero\n7 / two = error: stod\n"]);
+  assert.deepEqual(await run(example("file")), [0, "read back: line 1\nread back: line 2\nread back: line 3\n3 lines\n"]);
   for (const x of CPP_EXAMPLES) { const b = await build(x.files); assert.deepEqual([b.ok, b.diags], [true, []], x.id); }
 });
 

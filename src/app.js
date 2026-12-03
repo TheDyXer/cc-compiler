@@ -223,7 +223,8 @@ function replaceProject(files, more) {
 $("new-btn").addEventListener("click", async () => {
   if (await ask("Start an empty project? The code in all tabs is removed.", "Start empty project")) replaceProject([{ name: CPP ? "main.cpp" : "main.c", text: HELLO }]);
 });
-$("examples").innerHTML = '<option value="">Examples…</option>' + EXAMPLES.map((x) => `<option value="${x.id}">${esc(x.title)}</option>`).join("");
+$("examples").innerHTML = '<option value="">Examples…</option>' + [...new Set(EXAMPLES.map((x) => x.group))].map((g) =>
+  `<optgroup label="${g}">${EXAMPLES.filter((x) => x.group === g).map((x) => `<option value="${x.id}">${esc(x.title)}</option>`).join("")}</optgroup>`).join("");
 $("examples").addEventListener("change", async (e) => {
   const x = EXAMPLES.find((y) => y.id === e.target.value);
   e.target.value = "";

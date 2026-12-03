@@ -56,6 +56,54 @@ test("build and run: a project of three files prints what real GCC's build print
   assert.equal(text(), read("proj/bug.out"));
 });
 
+// what MinGW's GCC 13 prints for the same programs; typed input is echoed by the terminal
+const EXAMPLE_OUT = {
+  hello: "Hello, world!\n1 squared is 1\n2 squared is 4\n3 squared is 9\n4 squared is 16\n5 squared is 25\n",
+  input: /Average: 2\.00\n$/,
+  menu: /2 \+ 3 = 5\n[\s\S]*Nothing can be divided by zero\.\n[\s\S]*There is no choice 9\.\n[\s\S]*Bye!\n$/,
+  primes: "2 3 5 7 11 13 17 19 23 29 31 37 41 43 47 \n15 prime numbers up to 50\n",
+  sort: " 42  7 19  3 25 11\n  7 19  3 25 11 42\n  7  3 19 11 25 42\n  3  7 11 19 25 42\n  3  7 11 19 25 42\n  3  7 11 19 25 42\n",
+  text: /14 letters, 6 of them vowels\nPalindrome: yes\n$/,
+  matrix: "   3   8   1   6  | 18\n   5   2   9   4  | 20\n   7   0   2   8  | 17\n----------------\n  15  10  12  18\n",
+  guess: /Correct! You needed \d+ tries\.\n$/,
+  swap: "inside swap_copies: a = 2, b = 1\nafter swap_copies:  x = 1, y = 2\nafter swap:         x = 2, y = 1\n",
+  hanoi: "disc 1: A -> C\ndisc 2: A -> B\ndisc 1: C -> B\ndisc 3: A -> C\ndisc 1: B -> A\ndisc 2: B -> C\ndisc 1: A -> C\n7 moves\n",
+  table: "city         people    per km2\nOakport      125000     1562.5\nMillford      48000     1523.8\nRedhill       48000     2000.0\nAshby          9000      750.0\n",
+  list: "coffee    890\nmilk      150\nbread     120\ntotal    1160\n",
+  grow: "room for 2 numbers\nroom for 4 numbers\nroom for 8 numbers\nroom for 16 numbers\n1 4 9 16 25 36 49 64 81 100 \n",
+  tree: "20 30 40 50 60 65 70 80 \nheight 4\n",
+  file: "read back: line 1\nread back: line 2\nread back: line 3\n3 lines\n",
+  bug: "Warmest: 24\nColdest: 14\nAverage: 17.00\n",
+  leak: "<<<hello>>>\n",
+};
+const EXAMPLE_IN = { input: "Ann\n2\n1.5\n2.5\n", menu: "1\n2 3\n4\n1 0\n9\n1 1\n0\n", text: "Never odd or even!\n", guess: Array.from({ length: 100 }, (_, i) => `${i + 1}\n`).join("") };
+
+test("every example builds without a word and prints what it should; the planted bugs are there", async () => {
+  for (const x of EXAMPLES) {
+    reset();
+    const b = await eng.build(x.files);
+    assert.deepEqual([b.ok, b.diags], [true, []], x.id);
+    await eng.start("run");
+    if (EXAMPLE_IN[x.id]) await eng.input(EXAMPLE_IN[x.id]);
+    if (x.id === "endless") {
+      await assert.rejects(next(["exited", "error"], 2000));
+      assert.equal(text(), "Adding...\n");
+      await eng.stop();
+      continue;
+    }
+    const end = await next(["exited", "error"]);
+    if (x.id === "crash") { assert.equal(end.signal, "SIGSEGV"); assert.equal(text(), "Anna is 17\n"); continue; }
+    assert.deepEqual(end, { state: "exited", code: 0 }, x.id);
+    if (EXAMPLE_OUT[x.id] instanceof RegExp) assert.match(text(), EXAMPLE_OUT[x.id], x.id);
+    else assert.equal(text(), EXAMPLE_OUT[x.id], x.id);
+  }
+  // in Resources: the first two strings are left, the others give back everything
+  for (const [id, left] of [["leak", [8, 10]], ["list", []], ["grow", []], ["tree", []]]) {
+    const r = await tracked(EXAMPLES.find((x) => x.id === id).files);
+    assert.deepEqual([...heapState(r.heap.events).blocks].filter((x) => !x.freed).map((x) => x.size), left, id);
+  }
+});
+
 test("build errors and warnings come with file, line and kind", async () => {
   const b = await eng.build([{ name: "main.c", text: '#include <stdio.h>\n#include "x.h"\nint main(void)\n{\n    int unused;\n    printf("%d\\n", twice(2))\n    return 0;\n}\n' }, { name: "x.h", text: "int twice(int v);\n" }]);
   assert.equal(b.ok, false);
