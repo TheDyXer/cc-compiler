@@ -1546,7 +1546,7 @@ async function cpp() {
     await page.wait(`location.pathname === "/cpp/"`, 10000);
     await ready();
     log("ready: " + (await page.run("T.chip()")) + (server ? `, ${of(/^\/img\/cpp-/)} requests for the C++ image` : ""));
-    assert.deepEqual(await page.run(`[document.title.slice(0, 19), document.querySelector("h1").firstChild.data.trim(), document.querySelector(".tab .nm").textContent, document.getElementById("newcomer").hidden]`), ["c++: a C++ compiler", "c++", "main.cpp", true]);
+    assert.deepEqual(await page.run(`[document.title.slice(0, 19), document.querySelector("h1").firstChild.data.trim(), document.querySelector(".tab .nm").textContent, document.getElementById("newcomer").hidden]`), ["c++: a C++ compiler", "C++", "main.cpp", true]);
     await page.size(1366, 768);
     assert.equal(await page.run(`document.querySelector(".bar").offsetHeight`), 60, "the top bar is one row on a laptop");
     const t = Date.now();

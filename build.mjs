@@ -67,7 +67,7 @@ writeFileSync(site + "index.html", index);
 const CPP = [
   ['<html lang="en">', '<html lang="en" data-lang="cpp">'], ["<title>cc: a C compiler and debugger in your browser", "<title>c++: a C++ compiler and debugger in your browser"],
   ['content="Write, run and step through C programs', 'content="Write, run and step through C++ programs'], ['href="https://cc.colombus.fun/">', 'href="https://cc.colombus.fun/cpp/">'],
-  ['og:title" content="cc: a C compiler', 'og:title" content="c++: a C++ compiler'], ["<h1>cc <span>C compiler", "<h1>c++ <span>C++ compiler"],
+  ['og:title" content="cc: a C compiler', 'og:title" content="c++: a C++ compiler'], ["<h1>C <span>", "<h1>C++ <span>"],
 ];
 mkdirSync(site + "cpp", { recursive: true });
 writeFileSync(site + "cpp/index.html", CPP.reduce((html, [from, to]) => { if (!html.includes(from)) throw new Error(`index.html no longer has ${from}`); return html.replace(from, to); }, index));
