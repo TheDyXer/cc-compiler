@@ -18,7 +18,7 @@ names it; until then it is free.
 | 2026-12-02 | Set-up for contributors: this file, `CONTRIBUTING.md`, `npm run get-image`, `npm run agent-setup` |
 | 2026-12-03 | Stage 2, windows: drag, stack, split, float and resize every panel, and the line-number column; the layout is remembered (by oOXenonTitareOo) |
 | 2026-12-03 | The known bugs: big local arrays no longer hold up a stop (31 s to 0.1 s), 1,000 kept stops of one no longer fill the memory (130 MB to 3), undo after the windows came late, no jump on a phone while the page loads, the code of another tab is kept and offered. Also found: with GCC, Next line marked no changed values |
-| 2026-12-03 | Autocomplete: names that exist at the caret with their types, members, headers; gcc decides (`src/complete.js`). Lite offers the words of the files |
+| 2026-12-03 | Autocomplete: names that exist at the caret with their types, members, headers; gcc decides (`src/complete.js`). Lite and the C++ page offer the words of the files |
 | 2026-12-03 | Stage 3, Resources: memory per line and per block, freed or not, no pointer left, values never set; Track memory switches it on (by oOXenonTitareOo) |
 | 2026-12-03 | Stage 4: Memory (browse, change bytes) and Pointers (what every pointer points to; arrows in the code as wires or from name to name; a picture of functions and blocks) |
 | 2026-12-03 | Stage 5, phones: one screen, only the keys that matter, variables next to the code, signs above the keyboard, sideways |

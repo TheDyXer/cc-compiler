@@ -2,9 +2,11 @@
 // caret with one line for each name we know of, and its messages say which of them exist there and of what type.
 // The first half needs no page and is tested under Node; startSuggest() at the end is the list on the screen.
 const KEYWORDS = "auto break case char const continue default do double else enum extern float for goto if inline int long register return short signed sizeof static struct switch typedef union unsigned void volatile while".split(" ");
+const CPP_KEYWORDS = "alignas alignof bool catch char16_t char32_t class concept consteval constexpr constinit const_cast co_await co_return co_yield decltype delete dynamic_cast explicit export false friend mutable namespace new noexcept nullptr operator private protected public reinterpret_cast requires static_assert static_cast template this thread_local throw true try typeid typename using virtual wchar_t".split(" ");
 const DIRECTIVES = "define elif else endif error if ifdef ifndef include pragma undef".split(" ");
 // the test checks that the image has all of them
 export const HEADERS = "assert complex ctype dirent errno fcntl fenv float getopt inttypes iso646 limits locale math poll pthread sched semaphore setjmp signal stdalign stdarg stdatomic stdbool stddef stdint stdio stdlib stdnoreturn string strings sys/mman sys/stat sys/time sys/types sys/wait tgmath threads time uchar unistd wchar wctype".split(" ").map((h) => h + ".h");
+export const CPP_HEADERS = "algorithm array bitset cctype cfloat chrono climits cmath complex cstddef cstdint cstdio cstdlib cstring ctime deque exception filesystem fstream functional iomanip iostream iterator limits list map memory mutex numeric optional queue random regex set sstream stack stdexcept string string_view thread tuple typeinfo unordered_map unordered_set utility variant vector".split(" ");
 const MAX_WORDS = 400;           // names asked about at once; an unknown one costs gcc about a millisecond
 
 const TOKEN = /(\/\/(?:\\\n|[^\n])*)|(\/\*[\s\S]*?(?:\*\/|$(?![\s\S])))|("(?:\\[\s\S]|[^"\\\n])*"?|'(?:\\[\s\S]|[^'\\\n])*'?)|(^[ \t]*#(?:\\\n|[^\n])*)|([A-Za-z_]\w*)|(\d[\w.]*)|\n|[^\S\n]+|[^]/gm;
@@ -164,6 +166,7 @@ export function choose(prefix, groups) {
   return list.length === 1 && list[0].name === prefix ? [] : list;
 }
 export const keywords = new Map(KEYWORDS.map((k) => [k, { what: "keyword" }]));
+export const cppKeywords = new Map([...KEYWORDS, ...CPP_KEYWORDS].map((k) => [k, { what: "keyword" }]));
 export const directives = new Map(DIRECTIVES.map((k) => [k, {}]));
 
 /** Asks gcc, through check(text, pre) -> { out, err } | null. One object per page: it remembers the answers. */
@@ -212,7 +215,8 @@ export class Names {
   }
 }
 
-/** The list on the page. o: { ta, list, box, file(), files(), flags(), free(), check(...), insert(from, to, text), place(pos) -> { x, y, line, width } }
+/** The list on the page. o: { ta, list, box, cpp, file(), files(), isCode(name), flags(), free(), check(...), insert(from, to, text), place(pos) -> { x, y, line, width } }
+ *  cpp: the C++ page. There check() knows nothing (it asks the C compiler): the words of the files and of C++ are offered, as in Lite.
  *  free(): gcc may be asked now (nothing is built or run). Returns { key(e), typed(e), close() }: key() and typed() are
  *  called first by the editor's own listeners; key() says whether the key was the list's. */
 export function startSuggest(o) {
@@ -226,11 +230,11 @@ export function startSuggest(o) {
   const own = () => new Map(o.files().flatMap((f) => [...ownMacros(f.text)]));
   function groups() {
     if (c.kind === "directive") return [directives];
-    if (c.kind === "include") return [new Map(c.quote === "<" ? HEADERS.map((h) => [h, {}]) : o.files().filter((f) => /\.h$/i.test(f.name) && f !== o.file()).map((f) => [f.name, {}]))];
+    if (c.kind === "include") return [new Map(c.quote === "<" ? (o.cpp ? [...CPP_HEADERS, ...HEADERS] : HEADERS).map((h) => [h, {}]) : o.files().filter((f) => /\.(h|hpp)$/i.test(f.name) && f !== o.file()).map((f) => [f.name, {}]))];
     const a = answer?.turn === turn || answer?.kind === c.kind && c.kind === "word" ? answer : null;
     if (c.kind === "member" || c.kind === "tag") return a?.found ? [a.found] : a ? [plain()] : [];
     const found = !a?.found ? plain() : c.types ? new Map([...a.found].filter(([, d]) => d.what === "type")) : a.found;
-    return [found, own(), a?.header ?? new Map(), keywords];
+    return [found, own(), a?.header ?? new Map(), o.cpp ? cppKeywords : keywords];
   }
   function show() {
     const len = c ? c.prefix.length : 0;
@@ -283,7 +287,7 @@ export function startSuggest(o) {
   function look() {
     const was = c;
     const inWord = /\w/.test(ta.value[ta.selectionStart] || "");          // the list comes by itself only at the end of a word
-    if (ta.readOnly || ta.selectionStart !== ta.selectionEnd || inWord && !forced || !/\.[ch]$/i.test(o.file().name)) { close(); return; }
+    if (ta.readOnly || ta.selectionStart !== ta.selectionEnd || inWord && !forced || !o.isCode(o.file().name)) { close(); return; }
     c = context(ta.value, ta.selectionStart);
     if (!c) { close(); return; }
     if (!was || was.from !== c.from || was.kind !== c.kind) { turn++; list.hidden = true; }

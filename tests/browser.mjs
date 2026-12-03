@@ -1748,6 +1748,7 @@ async function phone() {
 
 // the list of suggestions: typed with real keys, in the gcc engine and in Lite
 async function complete(name, query, engineKind) {
+  const cpp = name === "complete-cpp";
   const page = await openPage(base + query), wrong = [];
   const check = async (what, f) => { try { await f(); console.log(`[${name}] ${what}`); } catch (e) { wrong.push(`${what}: ${e.message}`); } };
   const KEYS = { Enter: 13, Tab: 9, Escape: 27, ArrowDown: 40, ArrowUp: 38, ArrowLeft: 37, Backspace: 8, " ": 32 };
@@ -1837,7 +1838,20 @@ async function complete(name, query, engineKind) {
       await page.run(`[...document.querySelectorAll("#sug [role=option]")].find((r) => r.textContent.startsWith("counter")).click()`);
       assert.match(await value(), /\n    counter\n/);
     });
-    if (engineKind === "gcc") {
+    if (cpp) {
+      await check("C++: the words of the files, keywords, headers; no member is made up by the C compiler", async () => {
+        await start("#include <io|\nclass Parking { int places; };\nint main() { }\n");
+        await type("s");
+        await has("iostream");
+        await start("#include <iostream>\nclass Parking { int places; };\nint main()\n{\n    |\n}\n");
+        await type("Par");
+        await has("Parking");
+        await press("Escape");
+        await type("k; name");
+        await has("namespace");
+        await page.shot(shots + name + ".png");
+      });
+    } else if (engineKind === "gcc") {
       await check("gcc decides: types, scope, members, headers", async () => {
         await start(NODE);
         await type("hi");
@@ -1932,6 +1946,7 @@ if (which === "details" || which === "all") ok = (await details()) && ok;
 if (which === "complete" || which === "all") {
   ok = (await complete("complete-gcc", "", "gcc")) && ok;
   ok = (await complete("complete-lite", "?engine=lite", "lite")) && ok;
+  ok = (await complete("complete-cpp", "cpp/", "gcc")) && ok;
 }
 if (which === "windows" || which === "all") ok = (await windows()) && ok;
 if (which === "resources" || which === "all") ok = (await resources()) && ok;

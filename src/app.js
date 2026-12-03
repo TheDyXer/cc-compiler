@@ -416,9 +416,9 @@ function retype(to) {
 }
 // the list of suggestions (complete.js) stands in the text's box, so it scrolls along
 const sug = startSuggest({
-  ta: $("src"), list: $("sug"), box: $("ed"), file, files: () => st.files, flags: () => st.flags,
+  ta: $("src"), list: $("sug"), box: $("ed"), cpp: CPP, isCode, file, files: () => st.files, flags: () => st.flags,
   free: () => !active && !working,
-  check: (...a) => (engine ? engine.check(...a) : null),
+  check: (...a) => (engine && !CPP ? engine.check(...a) : null),
   insert(from, to, text) { $("src").setSelectionRange(from, to); typeText(text); },
   place(pos) {
     const before = $("src").value.slice(0, pos);

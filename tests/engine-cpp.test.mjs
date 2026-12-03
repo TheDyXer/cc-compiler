@@ -7,6 +7,7 @@ import { createKernel } from "unkernel";
 import { GccEngine, DEFAULT_CPP_FLAGS, parseDiagnostics, leadingIncludes } from "../src/engine-gcc.js";
 import { CPP_EXAMPLES } from "../src/examples.js";
 import { heapState, perLine } from "../src/heap.js";
+import { CPP_HEADERS } from "../src/complete.js";
 import { pointers } from "../src/pointers.js";
 
 const out = fileURLToPath(new URL("../out/", import.meta.url));
@@ -37,6 +38,11 @@ after(async () => {
   vm?.write("poweroff\n");
   await Promise.race([vm?.exited, new Promise((r) => setTimeout(r, 5000))]);
   setTimeout(() => process.exit(process.exitCode || 0), 200).unref();
+});
+
+test("every C++ header that the list of suggestions offers exists", async () => {
+  const b = await build(main(CPP_HEADERS.map((h) => `#if !__has_include(<${h}>)\n#error missing ${h}\n#endif\n`).join("") + "int main() {}\n"));
+  assert.equal(b.ok, true, b.log);
 });
 
 test("the includes a file begins with", () => {
