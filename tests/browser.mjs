@@ -1,5 +1,6 @@
 // Drives the built site (dist/site) in headless Chrome, like a person would: node tests/browser.mjs [gcc|lite|all]
 // Not part of `npm test` (it needs Chrome and takes a while). Screenshots land in out/shots.
+import { createServer } from "node:http";
 import { mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
@@ -576,7 +577,7 @@ async function windows() {
   const page = await openPage(base + "?engine=lite");
   const log = (m) => console.log(`[windows] ${m}`);
   const groups = () => page.run(`[...document.querySelectorAll("#dock .dv-groupview")].map((g) => [...g.querySelectorAll(".dv-tab")].map((t) => t.dataset.tabPanelId).join("+")).sort().join(" | ")`);
-  const STANDARD = "console+build+res | editor | stack | watches";
+  const STANDARD = "console+build+res | editor | stack | watches+hints";
   const key = async (k, code, modifiers = 0) => { for (const type of ["rawKeyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: code, modifiers }); };
   const width = (sel) => page.run(`document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect().width`);
   // a drag as the browser sends it: Dockview reads the events, not the mouse
@@ -588,29 +589,29 @@ async function windows() {
   try {
     await page.wait("document.readyState === 'complete'");
     await page.run(HELPERS);
-    await page.wait(`document.body.classList.contains("docked") && document.querySelectorAll("#dock .dv-tab").length === 6`, 20000);
+    await page.wait(`document.body.classList.contains("docked") && document.querySelectorAll("#dock .dv-tab").length === 7`, 20000);
     assert.equal(await groups(), STANDARD);
     assert.ok(await width('.dv-tab[data-tab-panel-id="watches"]') > 0);
     await page.shot(`${shots}windows-1-standard.png`);
 
     await drag('.dv-tab[data-tab-panel-id="watches"]', "#out");
-    assert.equal(await groups(), "console+build+res+watches | editor | stack");
+    assert.equal(await groups(), "console+build+res+watches | editor | hints | stack");
     await page.wait(`/"watches"/.test(JSON.stringify(JSON.parse(localStorage.getItem("cc.v1")).layout.dock.grid))`, 3000);      // saved a moment later
     await page.send("Page.reload");
-    await page.wait(`document.readyState === "complete" && document.querySelectorAll("#dock .dv-tab").length === 6`, 20000);
+    await page.wait(`document.readyState === "complete" && document.querySelectorAll("#dock .dv-tab").length === 7`, 20000);
     await page.run(HELPERS);
-    assert.equal(await groups(), "console+build+res+watches | editor | stack", "the layout outlives a reload");
+    assert.equal(await groups(), "console+build+res+watches | editor | hints | stack", "the layout outlives a reload");
     log("drag and reload: " + (await groups()));
 
     // closed windows keep their parts in the page; a failed build opens the build messages again
     await page.run(`T.click("#wins-btn")`);
     await page.run(`for (const id of ["watches", "build"]) document.querySelector('[data-win="' + id + '"]').click()`);
-    assert.equal(await groups(), "console+res | editor | stack");
+    assert.equal(await groups(), "console+res | editor | hints | stack");
     assert.ok(await page.run(`!!document.getElementById("watch-in") && !!document.getElementById("build")`));
     await page.run(`document.getElementById("wins").close(); T.setCode("int main(void)\\n{\\n    return 0\\n}\\n")`);
     await page.run(`T.key("F9", { ctrlKey: true })`);
     await page.wait(`/^Build failed/.test(T.state())`, 15000);
-    assert.equal(await groups(), "console+res+build | editor | stack");
+    assert.equal(await groups(), "console+res+build | editor | hints | stack");
     assert.equal(await page.run(`document.querySelector('.dv-tab[data-tab-panel-id="build"]').getAttribute("aria-selected")`), "true");
     assert.match(await page.run(`document.querySelector('.dv-tab[data-tab-panel-id="build"]').textContent`), /^Build messages \(1\)/);
     await page.run(`T.click("#wins-btn"); document.querySelector('[data-win="watches"]').click(); T.click("#wins-reset")`);
@@ -623,11 +624,16 @@ async function windows() {
     await page.run(`document.querySelector('.dv-tab[data-tab-panel-id="watches"]').focus()`);
     await key("ArrowLeft", 37, 8);
     assert.ok(w0 > 0 && (await gw()) < g0, `Shift+Left makes Watches narrower: ${g0} -> ${await gw()}`);
+    const APART = "console+build+res | editor | hints | stack | watches";
+    const moved = () => page.wait(`document.activeElement.dataset.tabPanelId === "watches"`, 2000);
     await key("ArrowDown", 40, 10);
-    assert.equal(await groups(), "console+build+res | editor | stack+watches");
-    await page.wait(`document.activeElement.dataset.tabPanelId === "watches"`, 2000);
+    assert.equal(await groups(), APART, "it leaves the place it shares with the hints");
+    await moved();
+    await key("ArrowDown", 40, 10);
+    assert.equal(await groups(), "console+build+res | editor | hints | stack+watches", "alone, it joins the next window");
+    await moved();
     await key("ArrowUp", 38, 10);
-    assert.equal(await groups(), STANDARD, "Ctrl+Shift+Up splits it off again");
+    assert.equal(await groups(), APART, "Ctrl+Shift+Up splits it off again");
 
     // Shift and a press on a tab: the window floats, with its content, and comes back with Put every window back
     const [tx, ty] = await page.run(`(() => { const r = document.querySelector('.dv-tab[data-tab-panel-id="stack"]').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
@@ -641,7 +647,7 @@ async function windows() {
     const codeShown = (want) => page.wait(`document.getElementById("src").checkVisibility({ visibilityProperty: true }) === ${want}`, 2000);      // Dockview moves it one frame later
     const toFront = (id) => page.run(`document.querySelector('.dv-tab[data-tab-panel-id="${id}"]').dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }))`);
     await drag('.dv-tab[data-tab-panel-id="watches"]', "#src");
-    assert.equal(await groups(), "console+build+res | editor+watches | stack");
+    assert.equal(await groups(), "console+build+res | editor+watches | hints | stack");
     await codeShown(false);
     await page.run(`document.querySelector("#build [data-d]").click()`);
     await codeShown(true);
@@ -680,12 +686,12 @@ async function windows() {
     await page.size(390, 844, true);
     await page.wait(`!document.body.classList.contains("docked")`, 3000);
     assert.deepEqual(await page.run(`[document.querySelector(".editor-pane").parentElement.id, [...document.querySelector(".side").children].map((c) => c.id).join(" "), [...document.querySelectorAll(".bottom > [role=tabpanel]")].map((c) => c.id).join(" "), document.querySelectorAll(".bottom > [role=tabpanel]:not([hidden])").length, document.getElementById("wins-btn").hidden]`),
-      ["app", "watch-panel stack-panel", "console build res", 1, true]);
+      ["app", "watch-panel stack-panel", "console build res hints", 1, true]);
     await page.run(`T.setCode("#include <stdio.h>\\nint main(void)\\n{\\n    printf(\\"narrow\\\\n\\");\\n    return 0;\\n}\\n"); T.key("F9")`);
     await page.wait(`/^narrow\\n/.test(T.out())`, 15000);
     await page.shot(`${shots}windows-3-phone.png`);
     await page.send("Emulation.clearDeviceMetricsOverride");
-    await page.wait(`document.body.classList.contains("docked") && document.querySelectorAll("#dock .dv-tab").length === 6`, 5000);
+    await page.wait(`document.body.classList.contains("docked") && document.querySelectorAll("#dock .dv-tab").length === 7`, 5000);
     assert.equal(await groups(), STANDARD);
     assert.match(await page.run("T.out()"), /^narrow\n/, "the console kept its text");
     const bad = page.logs.filter((l) => /^(EXCEPTION|error)/.test(l) && !/favicon|cloudflareinsights|Executing inline script violates|\/u\/m\.js/.test(l));
@@ -700,7 +706,7 @@ async function windows() {
     await page.wait(`!document.body.classList.contains("docked") && document.getElementById("src").value.length > 10`, 30000);
     const text = await page.run(`document.getElementById("src").value`);
     await page.run(`document.getElementById("src").focus(); document.getElementById("src").setSelectionRange(20, 20); document.execCommand("insertText", false, "EARLY")`);
-    await page.wait(`document.body.classList.contains("docked") && document.querySelectorAll("#dock .dv-tab").length === 6`, 30000);
+    await page.wait(`document.body.classList.contains("docked") && document.querySelectorAll("#dock .dv-tab").length === 7`, 30000);
     assert.equal(await page.run(`document.activeElement.id + "@" + document.getElementById("src").selectionStart`), "src@25", "still typing in the same place");
     const value = () => page.run(`document.getElementById("src").value`);
     assert.equal(await value(), text.slice(0, 20) + "EARLY" + text.slice(20));
@@ -764,6 +770,117 @@ async function tabs() {
     console.log(page.logs.slice(-8).join("\n"));
     return false;
   } finally { await page.close().catch(() => {}); }
+}
+
+// Hints: a stand-in for LM Studio or Ollama on this computer, which also sends what it should not
+async function hints() {
+  const asked = [];
+  let reply = "", closed = 0;
+  const llm = createServer((req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Headers", "content-type");
+    if (req.method === "OPTIONS") return void res.end();
+    if (req.url === "/v1/models") { asked.push("models"); if (reply === "silent") return; return void res.end(JSON.stringify({ data: [{ id: "text-embedding-x" }, { id: "tiny" }, { id: "big" }] })); }
+    let body = "";
+    req.on("data", (d) => { body += d; }).on("end", async () => {
+      asked.push(JSON.parse(body));
+      if (reply === "error") { res.statusCode = 400; return void res.end("the context is too small"); }
+      res.on("close", () => { closed++; });
+      for (let i = 0; i < reply.length && !res.destroyed; i += 7) { res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: reply.slice(i, i + 7) } }] })}\n\n`); await new Promise((r) => setTimeout(r, 5)); }
+      res.end("data: [DONE]\n\n");
+    });
+  });
+  await new Promise((ok) => llm.listen(0, "127.0.0.1", ok));
+  const at = `http://127.0.0.1:${llm.address().port}`;
+  const page = await openPage(base);
+  const ask = async (question = "") => {
+    await page.run(`document.getElementById("hint-q").value = ${JSON.stringify(question)}; T.click("#hint-go")`);
+    await page.wait(`document.getElementById("hint-go").textContent === "Hint"`, 20000);
+    return page.run(`document.querySelector("#hint-log > div:last-child")?.innerText || ""`);
+  };
+  const says = () => page.run(`document.getElementById("hint-say").textContent`);
+  const address = (a) => page.run(`{ const i = document.getElementById("hint-at"); i.value = ${JSON.stringify(a)}; i.dispatchEvent(new Event("change")); }`);
+  const loaded = async () => { await page.wait(`typeof T === "undefined" && document.readyState === "complete" && document.querySelectorAll("#dock .dv-tab").length === 7`, 20000); await page.run(HELPERS); await page.wait(`T.chip().startsWith("gcc|")`, 90000); };
+  try {
+    await loaded();
+    await page.run(`T.setCode("int main(void)\\n{\\n    int unused;\\n    return 0;\\n}\\n"); { const t = document.getElementById("hint-task"); t.value = "Print 7"; t.dispatchEvent(new Event("input")); }`);
+    await address("http://192.168.0.9:1234");
+    await page.wait(`/on this computer/.test(document.getElementById("hint-say").textContent)`, 3000);
+    await address(at);
+    await page.wait(`document.getElementById("hint-name").textContent === "tiny"`, 5000);
+    assert.deepEqual(asked, ["models"]);
+
+    // a hint: the model gets the task, the code and what gcc says about it, without a Build by hand
+    reply = "Look at line 3: <img src=x onerror=alert(1)> is `unused` needed?";
+    assert.equal(await ask(), "Look at line 3: <img src=x onerror=alert(1)> is unused needed?");
+    assert.equal(await page.run(`document.querySelectorAll("#hint-log img").length`), 0, "the answer is text, never HTML");
+    const got = asked.at(-1);
+    assert.deepEqual([got.model, got.stream, got.messages.length], ["tiny", true, 2]);
+    assert.match(got.messages[1].content, /3 {6}int unused;[\s\S]*main\.c:3: warning: unused variable[\s\S]*TASK\nPrint 7/);
+    assert.match(await page.run("T.state()"), /^Ready/, "the status line and the keys are left alone");
+
+    // a whole program: three lines of it, and the model is stopped
+    reply = "Sure!\n```c\n#include <stdio.h>\nint main(void)\n{\n    printf(\"7\");\n    return 0;\n}\n```\n" + "and more ".repeat(500);
+    const cut = await ask("write it for me");
+    assert.match(cut, /^Sure!\s*#include <stdio\.h>\nint main\(void\)\n\{\s*Cut here/);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(closed, 2, "the server heard that nobody reads on");
+    assert.deepEqual(asked.at(-1).messages.map((m) => m.role), ["system", "user", "assistant", "user"]);
+
+    // Stop keeps what came so far; an error of the server is shown in its words
+    reply = "word ".repeat(120);
+    await page.run(`T.click("#hint-go")`);
+    await page.wait(`/word word/.test(document.querySelector("#hint-log > div:last-child").innerText)`, 5000);
+    await page.run(`T.click("#hint-go")`);
+    await page.wait(`document.getElementById("hint-go").textContent === "Hint"`, 5000);
+    assert.equal(await says(), "");
+    reply = "error";
+    await ask();
+    assert.equal(await says(), "the context is too small");
+    await page.shot(`${shots}hints.png`);
+
+    // the debugger brings the watches to the front; the task and the model are kept; a visit asks the LLM nothing by itself
+    const front = (id) => page.run(`document.querySelector('.dv-tab[data-tab-panel-id="${id}"]').getAttribute("aria-selected")`);
+    await page.run(`document.querySelector('.dv-tab[data-tab-panel-id="hints"]').dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }))`);
+    assert.equal(await front("hints"), "true");
+    await page.run(`T.key("F7")`);
+    await page.wait(`/^Paused/.test(T.state())`, 90000);
+    assert.equal(await front("watches"), "true");
+    await page.run(`T.key("F8", { shiftKey: true })`);
+    // a layout from before there were hints keeps its arrangement and gets the new window
+    await page.run(`T.click("#wins-btn"); document.querySelector('[data-win="hints"]').click(); document.getElementById("wins").close()`);
+    await page.wait(`!JSON.stringify(JSON.parse(localStorage.getItem("cc.v1")).layout).includes('"hints"')`, 3000);
+    const n = asked.length;
+    await page.run(`for (const s of [sessionStorage, localStorage]) { const p = JSON.parse(s.getItem("cc.v1")); p.layout.v = 2; s.setItem("cc.v1", JSON.stringify(p)); } delete window.T; location.reload()`).catch(() => {});
+    await loaded();
+    assert.deepEqual(await page.run(`[document.getElementById("hint-task").value, document.getElementById("hint-name").textContent]`), ["Print 7", "tiny"]);
+    assert.equal(asked.length, n, "nothing was asked at the start of a visit");
+
+    // the server keeps silent (as while the browser asks for permission): Stop ends the waiting
+    reply = "silent";
+    await page.run(`T.click("#hint-go")`);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(await page.run(`document.getElementById("hint-go").textContent`), "Stop");
+    await page.run(`T.click("#hint-go")`);
+    await page.wait(`document.getElementById("hint-go").textContent === "Hint"`, 2000);
+    assert.equal(await says(), "");
+
+    // the server is off
+    llm.closeAllConnections();
+    await new Promise((r) => llm.close(r));
+    await ask();
+    assert.match(await says(), /No answer from http:\/\/127\.0\.0\.1:\d+\. Is the server/);
+    const bad = page.logs.filter((l) => /^(EXCEPTION|error)/.test(l) && !/favicon|\/u\/m\.js|status of 400|ERR_CONNECTION_REFUSED/.test(l));
+    assert.deepEqual(bad, []);
+    console.log("[hints] OK");
+    return true;
+  } catch (e) {
+    console.log(`[hints] FAILED: ${e.message}`);
+    console.log("say:", await says().catch(() => "?"), "| log:", await page.run(`document.getElementById("hint-log").innerText.slice(-300)`).catch(() => "?"));
+    console.log(page.logs.slice(-8).join("\n"));
+    await page.shot(`${shots}hints-FAILED.png`).catch(() => {});
+    return false;
+  } finally { llm.closeAllConnections(); llm.close(); await page.close().catch(() => {}); }
 }
 
 // (Dockview shows a tab on a press of the mouse button, not on a click.)
@@ -1154,6 +1271,7 @@ if (which === "format" || which === "all") ok = (await formatting()) && ok;
 if (which === "details" || which === "all") ok = (await details()) && ok;
 if (which === "windows" || which === "all") ok = (await windows()) && ok;
 if (which === "tabs" || which === "all") ok = (await tabs()) && ok;
+if (server && (which === "hints" || which === "all")) ok = (await hints()) && ok;      // the live site has its own copy of the security policy
 if (which === "resources" || which === "all") ok = (await resources()) && ok;
 if (which === "history" || which === "all") {
   ok = (await history("history-gcc", "", "gcc")) && ok;

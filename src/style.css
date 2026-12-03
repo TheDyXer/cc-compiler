@@ -317,3 +317,28 @@ body.docked #res { overflow: auto; }
 /* the numbers at the end of the code lines; the code text stays above them */
 .memo { position: absolute; top: var(--pad); left: 12px; right: 0; pointer-events: none; }
 .memo span { position: absolute; margin-top: 2px; padding: 0 6px; border-radius: 4px; background: var(--wash-frame); color: var(--on-frame); font: 11.5px/17px var(--ui); white-space: nowrap; }
+
+/* ---------- hints: a local language model helps to think ---------- */
+.hints { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; background: var(--sheet); font: 13px/1.5 var(--ui); }
+.hints > label { padding: 8px 12px 4px; color: var(--muted); font-size: 12px; }
+#hint-task { flex: none; margin: 0 12px 10px; padding: 6px 8px; border: 1px solid var(--rule); border-radius: 6px; background: var(--sheet); font: inherit; resize: vertical; }
+#hint-log { flex: 1; min-height: 60px; overflow: auto; border-top: 1px solid var(--rule-soft); }
+#hint-log > div { padding: 8px 12px; }
+#hint-log p { margin: 0; max-width: 70ch; overflow-wrap: anywhere; white-space: pre-wrap; }
+#hint-log > .none { padding: 8px 12px; }
+#hint-log > .none:not(:only-child) { display: none; }      /* how it works, until there is a hint */
+#hint-log div > .none { padding: 4px 0 0; }
+#hint-log .q { padding: 8px 12px 0; color: var(--muted); }
+#hint-log code, #hint-log pre { border-radius: 4px; background: var(--paper); font: 12.5px/1.5 var(--mono); }
+#hint-log code { padding: 1px 4px; }
+#hint-log pre { margin: 6px 0; padding: 6px 8px; overflow: auto; }
+#hint-say { margin: 0; padding: 0 12px; color: var(--muted); }
+#hint-say:not(:empty) { padding: 6px 12px; }
+#hint-form { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-top: 1px solid var(--rule); }
+#hint-q { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--rule); border-radius: 6px; }
+#hint-go { justify-items: center; }
+#hint-llm { flex: none; border-top: 1px solid var(--rule-soft); color: var(--muted); font-size: 12px; }
+#hint-llm summary { padding: 6px 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+#hint-llm label { display: block; padding: 4px 12px 2px; }
+#hint-llm input, #hint-llm select { width: calc(100% - 24px); margin: 0 12px; padding: 4px 8px; border: 1px solid var(--rule); border-radius: 6px; background: var(--sheet); color: var(--ink); font: 12.5px/1.4 var(--mono); }
+#hint-llm p { margin: 0; padding: 8px 12px; }

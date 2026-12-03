@@ -7,6 +7,7 @@ import { EXAMPLES } from "./examples.js";
 import { STYLES, sameCode, follow, load as loadFormatter, format } from "./format.js";
 import { startDock, TITLES } from "./dock.js";
 import { heapState, perLine, checkLost, NO_LOST, bytes } from "./heap.js";
+import { models, messages, answer, clip } from "./hint.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -53,7 +54,7 @@ let rec = 0;                     // steps Visualize may still keep; 0 = not reco
 let turn = 0;                    // when Visualize last let the page draw (performance.now())
 let bpsLater = false;            // breakpoints changed while Visualize recorded: they reach the debugger when it ends
 
-function fresh(files) { return { files: files.map((f) => ({ name: f.name, text: f.text })), id: newId(), cur: 0, bps: [], watches: [], flags: DEFAULT_FLAGS, bottom: Math.round(Math.min(210, Math.max(130, window.innerHeight * 0.27))), gut: 62, layout: null, memo: "now", track: false }; }
+function fresh(files) { return { files: files.map((f) => ({ name: f.name, text: f.text })), id: newId(), cur: 0, bps: [], watches: [], flags: DEFAULT_FLAGS, bottom: Math.round(Math.min(210, Math.max(130, window.innerHeight * 0.27))), gut: 62, layout: null, memo: "now", track: false, task: "" }; }
 function load() {
   for (const store of STORES) try {
     const s = JSON.parse(self[store].getItem(STORE));
@@ -70,18 +71,21 @@ function load() {
         layout: s.layout && typeof s.layout === "object" ? s.layout : null,      // dock.js checks the rest
         memo: ["", "now", "total"].includes(s.memo) ? s.memo : "now",
         track: s.track === true,
+        task: typeof s.task === "string" ? s.task : "",
       };
     }
   } catch (e) { /* nothing stored, or storage is switched off: start with the example */ }
   return fresh(FIRST);
 }
-// font and format style are kept apart from the project: another open tab that saves its own does not bring the old ones back
-const look = { font: "", style: "allman" };
+// font, format style and the local LLM are kept apart from the project: another open tab that saves its own does not bring the old ones back
+const look = { font: "", style: "allman", llm: "http://127.0.0.1:1234", model: "" };
 try {
   const o = JSON.parse(localStorage.getItem("cc.options")) || {};
   if (o.font === "vscode") look.font = o.font;
   if (Object.keys(STYLES).includes(o.style)) look.style = o.style;
+  for (const k of ["llm", "model"]) if (typeof o[k] === "string") look[k] = o[k];      // hint.js looks at the address before anything is sent
 } catch (e) { /* nothing readable stored: the standard ones */ }
+function saveLook() { try { localStorage.setItem("cc.options", JSON.stringify(look)); } catch (e) { /* storage full or off: they hold for this visit */ } }
 let saveTimer = 0;
 function save() {
   clearTimeout(saveTimer);
@@ -196,7 +200,7 @@ $("tabs").addEventListener("keydown", (e) => {
 function replaceProject(files) {
   st = Object.assign(fresh(files), { id: st.id, watches: st.watches, bottom: st.bottom, flags: st.flags, gut: st.gut, layout: st.layout, memo: st.memo, track: st.track });
   built = null; marks = new Map();
-  forget();
+  forget(); newTask();
   renderTabs(); loadEditor(); renderBuild(); renderWatches(); save();
   setState("Ready");
 }
@@ -497,12 +501,8 @@ function fail(e) {
 }
 
 // ---------- build ----------
-async function build() {
-  if (active) endSession("Stopped");
-  const eng = await getEngine();
-  if (!eng) return false;
-  setState("Building…", "run");
-  built = await eng.build(st.files, st.flags, st.track);
+async function compile() {
+  built = await engine.build(st.files, st.flags, st.track);
   marks = new Map();
   for (const d of built.diags) {
     if (d.sev === "note" || !d.file || !(d.line > 0)) continue;
@@ -511,6 +511,12 @@ async function build() {
   }
   renderBuild(); renderGutter();
   checkUnset();
+}
+async function build() {
+  if (active) endSession("Stopped");
+  if (!(await getEngine())) return false;
+  setState("Building…", "run");
+  await compile();
   const errors = built.diags.filter((d) => d.sev === "error"), w = built.diags.filter((d) => d.sev === "warning").length;
   if (!built.ok) {
     const first = errors.find((d) => d.file && d.line > 0) || errors[0];
@@ -538,7 +544,7 @@ $("build").addEventListener("click", (e) => {
 let bottomOn = "console";
 function showBottom(which) {
   bottomOn = which;
-  for (const id of ["console", "build", "res"]) {
+  for (const id of ["console", "build", "res", "hints"]) {
     $(id).hidden = !dock && id !== which;
     $("tab-" + id).setAttribute("aria-selected", String(id === which));
   }
@@ -547,6 +553,7 @@ function showBottom(which) {
 $("tab-console").addEventListener("click", () => showBottom("console"));
 $("tab-build").addEventListener("click", () => showBottom("build"));
 $("tab-res").addEventListener("click", () => showBottom("res"));
+$("tab-hints").addEventListener("click", () => showBottom("hints"));
 
 // ---------- console ----------
 // finished lines live in one text node, the line the cursor is on in another: only that one is rewritten
@@ -596,6 +603,7 @@ async function start(mode) {
   // the engine says "running" itself once the program is; the first Debug of a visit first fetches gdb (a few seconds)
   setState(mode === "run" ? "Starting the program…" : "Starting the debugger…", "run");
   if (mode === "run") $("in").focus({ preventScroll: true });
+  else if (dock?.isOpen("watches")) dock.show("watches");      // the hints may be in front of them
   await engine.start(rec ? "step" : mode, st.bps);
 }
 function endSession(text, kind) {
@@ -898,6 +906,76 @@ function renderMemo() {
   box.innerHTML = html;
 }
 
+// ---------- hints: a language model on this computer helps to think (hint.js) ----------
+let said = [];                   // the questions and hints of this task, as chat messages
+let asking = null;               // stops the answer that is coming; null: none is
+const hintSay = (text) => { $("hint-say").textContent = text; };
+function newTask() { asking?.abort(); asking = null; said = []; $("hint-task").value = st.task; $("hint-log").replaceChildren($("hint-log").firstElementChild); hintSay(""); }
+function hintName() { $("hint-name").textContent = look.model || "not connected yet"; }
+$("hint-at").value = look.llm;
+hintName();
+$("hint-task").addEventListener("input", (e) => { st.task = e.target.value; save(); });
+$("hint-at").addEventListener("change", () => { $("hint-model").replaceChildren(); look.llm = $("hint-at").value.trim(); connect().catch(noLlm); });
+$("hint-model").addEventListener("change", (e) => { look.model = e.target.value; hintName(); saveLook(); });
+$("hint-llm").addEventListener("toggle", (e) => { if (e.target.open && !$("hint-model").value) connect().catch(noLlm); });
+// nothing is asked of the LLM's server before the visitor wants it: the browser may put a question of its own
+async function connect(signal) {
+  const names = await models(look.llm, signal);
+  if (!names.length) throw new Error("The server answers, but it has no chat model yet. Load one in LM Studio, or run: ollama pull qwen3");
+  if (!names.includes(look.model)) look.model = names[0];
+  $("hint-model").replaceChildren(...names.map((n) => new Option(n, n, false, n === look.model)));
+  hintName(); saveLook(); hintSay("");
+}
+// fetch gives one and the same error for a server that is off and for one that may not be asked
+function noLlm(e) {
+  hintSay(!(e instanceof TypeError) ? e.message : `No answer from ${look.llm}. Is the server of LM Studio or Ollama running? It also has to allow this page: in LM Studio switch on "Enable CORS" in the server settings (every website you visit can use it then, so switch it off afterwards), for Ollama set OLLAMA_ORIGINS=${location.origin}. If the browser asks whether this page may reach apps on this computer, allow it.`);
+}
+// text from the model goes into the page as text only
+function drawHint(box, parts) {
+  box.replaceChildren(...parts.map((p) => {
+    const el = document.createElement(p.code ? "pre" : "p");
+    el.append(...(p.code ? [p.text] : p.text.split("`").map((t, i) => (i % 2 ? Object.assign(document.createElement("code"), { textContent: t }) : t))));
+    return el;
+  }));
+}
+$("hint-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (asking) { asking.abort(); return; }
+  const me = asking = new AbortController(), log = $("hint-log"), box = document.createElement("div"), question = $("hint-q").value.trim();
+  $("hint-go").textContent = "Stop";
+  log.setAttribute("aria-busy", "true");
+  hintSay("Thinking…");
+  let text = "", shown = { parts: [], full: false };
+  try {
+    if (!$("hint-model").value) await connect(me.signal);
+    let diags = active && built ? built.diags : null;      // the code cannot change while a program runs
+    if (!active && !working && engine) { working = true; try { await compile(); diags = built.diags; } finally { working = false; renderHist(); } }
+    if (me.signal.aborted) return;
+    if (question) log.append(Object.assign(document.createElement("p"), { className: "q", textContent: question }));
+    log.append(box);
+    $("hint-q").value = "";
+    for await (const piece of answer(look.llm, look.model, messages(st.task, st.files, diags, question, said), me.signal)) {
+      shown = clip(text += piece);
+      drawHint(box, shown.parts);
+      if (shown.parts.length) hintSay("");
+      log.scrollTop = log.scrollHeight;
+      if (shown.full) break;
+    }
+    if (shown.full) box.append(Object.assign(document.createElement("p"), { className: "none", textContent: "Cut here. The rest is yours to write." }));
+    hintSay(shown.parts.length ? "" : "The model gave no answer. Try again, or choose another one below.");
+  } catch (err) { if (me.signal.aborted) hintSay(""); else noLlm(err); } finally {
+    me.abort();            // the model stops writing what nobody reads
+    if (asking === me) {
+      asking = null;
+      if (shown.parts.length) said.push({ role: "user", content: question || "Give me a hint." }, { role: "assistant", content: shown.parts.map((p) => p.text).join("\n") });
+    }
+    if (!box.hasChildNodes()) box.remove();
+    $("hint-go").textContent = "Hint";
+    log.setAttribute("aria-busy", "false");
+    log.scrollTop = log.scrollHeight;
+  }
+});
+
 // ---------- looking back ----------
 // Every stop is kept as it was on screen. Looking back puts a kept stop into the same variables the page draws from
 // (stop, frames, vars, …) and draws the console again from the log up to that moment. Nothing runs meanwhile.
@@ -1066,7 +1144,7 @@ async function windows() {
       // back where index.html has them
       $("app").prepend(document.querySelector(".editor-pane"));
       document.querySelector(".side").append($("watch-panel"), $("stack-panel"));
-      document.querySelector(".bottom").append($("console"), $("build"), $("res"));
+      document.querySelector(".bottom").append($("console"), $("build"), $("res"), $("hints"));
       showBottom(bottomOn);
     }
   } catch (e) {
@@ -1100,7 +1178,7 @@ $("opts").addEventListener("close", () => {
   const flags = $("flags").value.trim(), changed = flags !== st.flags;
   st.flags = flags;
   for (const id of ["font", "style"]) look[id] = $(id).value;
-  try { localStorage.setItem("cc.options", JSON.stringify(look)); } catch (e) { /* storage full or off: they hold for this visit */ }
+  saveLook();
   setFont(); save();
   setState("Options saved" + (changed ? ". The gcc options are used from the next Build" : ""));
 });
@@ -1149,6 +1227,7 @@ $("offline-btn").addEventListener("click", async () => {
 setFont();
 setBottom(st.bottom);
 setGut(st.gut);
+$("hint-task").value = st.task;
 windows();
 loadEditor(); renderBuild(); refresh();
 setState("Ready. Press Run (F9), or click a line number and press Debug (F8)");

@@ -2,15 +2,15 @@
 // (split), floated (Shift+drag, or the tab's right-click menu), closed, and resized by the lines between windows.
 // The windows are the page's own elements. Shown, one sits in its Dockview panel; hidden or closed, it waits on a
 // hidden shelf, so the rest of the page always finds it by its id.
-export const TITLES = { editor: "Code", watches: "Watches", stack: "Call stack", console: "Console", build: "Build messages", res: "Resources" };
-const PART = { editor: ".editor-pane", watches: "#watch-panel", stack: "#stack-panel", console: "#console", build: "#build", res: "#res" };
+export const TITLES = { editor: "Code", watches: "Watches", stack: "Call stack", console: "Console", build: "Build messages", res: "Resources", hints: "Hints" };
+const PART = { editor: ".editor-pane", watches: "#watch-panel", stack: "#stack-panel", console: "#console", build: "#build", res: "#res", hints: "#hints" };
 // where a closed window opens again: next to the first of these that is open (the code always is)
 const HOME = {
-  watches: [["stack", "above"], ["editor", "right"]], stack: [["watches", "below"], ["editor", "right"]],
+  watches: [["hints", "within"], ["stack", "above"], ["editor", "right"]], hints: [["watches", "within"], ["stack", "above"], ["editor", "right"]], stack: [["watches", "below"], ["editor", "right"]],
   console: [["build", "within"], ["res", "within"], ["editor", "below"]], build: [["console", "within"], ["res", "within"], ["editor", "below"]],
   res: [["build", "within"], ["console", "within"], ["editor", "below"]],
 };
-const LAYOUT = 2;      // a saved layout of another number is not used: it may lack a window that exists now
+const LAYOUT = 3;      // a saved layout of another number is not used: it may lack a window that exists now. 2 only lacks the hints
 
 /** DV: Dockview's global. root: its box. shelf: a hidden box. saved: what onChange last got. Returns the controls. */
 export function startDock(DV, root, shelf, saved, bottom, onChange) {
@@ -38,6 +38,7 @@ export function startDock(DV, root, shelf, saved, bottom, onChange) {
     const add = (id, position, more) => api.addPanel({ id, component: id, title: titles[id], position, ...more });
     add("editor", undefined, { renderer: "always" });
     add("watches", { referencePanel: "editor", direction: "right" }, { initialWidth: Math.round(Math.min(380, Math.max(260, innerWidth * 0.27))) });
+    add("hints", { referencePanel: "watches", direction: "within" }, { inactive: true });
     add("stack", { referencePanel: "watches", direction: "below" }, { initialHeight: Math.round(root.clientHeight * 0.3) });
     add("console", { referencePanel: "editor", direction: "below" }, { initialHeight: bottom });
     add("build", { referencePanel: "console", direction: "within" }, { inactive: true });
@@ -46,23 +47,21 @@ export function startDock(DV, root, shelf, saved, bottom, onChange) {
   function restore(s) {
     quiet = true;
     try {
-      if (!s || s.v !== LAYOUT) throw new Error("no saved layout");
+      if (!s || (s.v !== LAYOUT && s.v !== 2)) throw new Error("no saved layout");
       api.fromJSON(s.dock);
       if (!api.getPanel("editor")) throw new Error("the saved layout has no code window");
+      if (s.v === 2) put("hints", { inactive: true });
     } catch { standard(); }
     quiet = false;
   }
   restore(saved);
   const changed = api.onDidLayoutChange(() => { if (!quiet) onChange({ v: LAYOUT, dock: api.toJSON() }); });
 
-  function open(id) {
-    let p = api.getPanel(id);
-    if (!p) {
-      const [ref, direction] = HOME[id].find(([r]) => api.getPanel(r));
-      p = api.addPanel({ id, component: id, title: titles[id], position: { referencePanel: ref, direction } });
-    }
-    p.api.setActive();
+  function put(id, more) {
+    const [ref, direction] = HOME[id].find(([r]) => api.getPanel(r));
+    return api.addPanel({ id, component: id, title: titles[id], position: { referencePanel: ref, direction }, ...more });
   }
+  function open(id) { (api.getPanel(id) || put(id)).api.setActive(); }
 
   // the keyboard, on a window's tab (Tab reaches it): Shift+arrows resize, Ctrl+Shift+arrows move
   root.addEventListener("keydown", (e) => {

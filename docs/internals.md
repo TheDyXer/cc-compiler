@@ -320,6 +320,22 @@ None of it touches the page, so the same file runs under Node in the tests.
 - **Late answers.** Each refresh of the panels raises a counter; an answer from the engine that belongs to an older
   stop is dropped.
 
+### Hints
+
+Hints sends a task and the code to a language model on the visitor's own computer. LM Studio and Ollama both speak
+OpenAI's protocol: `GET /v1/models`, then `POST /v1/chat/completions` with the answer as a stream. [`src/hint.js`](../src/hint.js)
+has everything but the panel.
+
+- **It must not write the program.** The instructions say so, and `clip()` makes sure: of any answer the page shows at
+  most three lines of code and 700 characters, and then stops the model.
+- **GCC speaks first.** The page compiles the code quietly before it asks, and the model gets GCC's messages, or that there
+  are none. Without that a small model (7B) kept inventing syntax errors.
+- **The address has to be on this computer** (`local()`), whatever is stored or typed. The answer goes into the page as text,
+  never as HTML.
+- **The server has to allow the page** (CORS): a switch in LM Studio, `OLLAMA_ORIGINS` for Ollama. From a site on the
+  internet the browser also asks the visitor once. `fetch` reports all of this, and a server that is off, as one and the
+  same error, so the page names all the causes.
+
 ## 11. The disk image
 
 [`image/build.mjs`](../image/build.mjs) builds `out/cc.erofs` in three steps.
@@ -441,15 +457,16 @@ The code you run is your own, but the limits are worth stating:
   are an argument list, watch expressions go through `miQuote`.
 - **It can write the heap tracker's log itself** (`/tmp/.cc-heap` or `__cc_heap`). Then Resources shows wrong numbers,
   for that program only: the page reads the log as numbers and escapes every name it shows.
-- **The page loads nothing from other sites.** The content security policy allows scripts, styles and connections
-  only from the site's own origin.
+- **The page loads nothing from other sites.** The content security policy allows scripts and styles only from the site's
+  own origin, and connections only there and to the visitor's own computer (`http://127.0.0.1`, `http://localhost`), for
+  Hints. Nothing is sent there before somebody presses Hint or opens its settings.
 
 ## 16. The tests
 
 | Test | Compares with |
 | --- | --- |
 | [`tests/engine-gcc.test.mjs`](../tests/engine-gcc.test.mjs) | The engine in Node on the real image: output against a real GCC 13 on Windows ([`tests/ref`](../tests/ref), [`tests/proj`](../tests/proj)), stepping against GDB's command line in the same guest |
-| [`tests/mi.test.mjs`](../tests/mi.test.mjs), [`tests/term.test.mjs`](../tests/term.test.mjs), [`tests/md.test.mjs`](../tests/md.test.mjs), [`tests/heap.test.mjs`](../tests/heap.test.mjs) | Fixed inputs for the MI reader, the console, the Markdown step and the meaning of the heap log (counted by hand) |
+| [`tests/mi.test.mjs`](../tests/mi.test.mjs), [`tests/term.test.mjs`](../tests/term.test.mjs), [`tests/md.test.mjs`](../tests/md.test.mjs), [`tests/heap.test.mjs`](../tests/heap.test.mjs), [`tests/hint.test.mjs`](../tests/hint.test.mjs) | Fixed inputs for the MI reader, the console, the Markdown step, the meaning of the heap log (counted by hand) and what is shown of a hint |
 | [`tests/browser.mjs`](../tests/browser.mjs) | The built site in headless Chrome: both engines, endless loops, an output flood, a crash, a failed download, a visit with the server shut down, the windows, and Resources |
 
 The four results that rightly differ between this arm64 Linux and an x86 Windows are written down as `PLATFORM` in

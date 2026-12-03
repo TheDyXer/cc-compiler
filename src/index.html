@@ -105,6 +105,7 @@
       <button role="tab" id="tab-console" aria-selected="true" aria-controls="console">Console</button>
       <button role="tab" id="tab-build" aria-selected="false" aria-controls="build">Build messages</button>
       <button role="tab" id="tab-res" aria-selected="false" aria-controls="res">Resources</button>
+      <button role="tab" id="tab-hints" aria-selected="false" aria-controls="hints">Hints</button>
     </div>
     <div class="console" id="console" role="tabpanel" aria-labelledby="tab-console">
       <pre id="out" aria-live="off"></pre>
@@ -117,6 +118,25 @@
     <div class="res" id="res" role="tabpanel" aria-labelledby="tab-res" hidden>
       <div class="seg"><label title="A small note-taker of this site is then linked into your program at each Build, and a step of the debugger takes a little longer"><input type="checkbox" id="track"> Track memory</label><fieldset id="memo-at"><legend>At the code lines</legend><label><input type="radio" name="memo" value=""> Off</label><label><input type="radio" name="memo" value="now"> Now</label><label><input type="radio" name="memo" value="total"> Total</label></fieldset></div>
       <div id="res-body"></div>
+    </div>
+    <div class="hints" id="hints" role="tabpanel" aria-labelledby="tab-hints" hidden>
+      <label for="hint-task">Your task</label>
+      <textarea id="hint-task" rows="2" placeholder="What should your program do?"></textarea>
+      <div id="hint-log" role="log" aria-label="Hints" tabindex="0"><p class="none">Write what your program should do, then press Hint. A language model on your own computer reads your code and tells you what to think about next. Writing the code stays your job.</p></div>
+      <p id="hint-say" role="status"></p>
+      <form id="hint-form">
+        <input id="hint-q" aria-label="Your question" autocomplete="off" placeholder="Ask something, or just press Hint">
+        <button class="key go" id="hint-go">Hint</button>
+      </form>
+      <details id="hint-llm">
+        <summary>Local LLM: <span id="hint-name">not connected yet</span></summary>
+        <label for="hint-at">Address</label>
+        <input id="hint-at" list="hint-ats" spellcheck="false" autocomplete="off">
+        <datalist id="hint-ats"><option value="http://127.0.0.1:1234">LM Studio</option><option value="http://127.0.0.1:11434">Ollama</option></datalist>
+        <label for="hint-model">Model</label>
+        <select id="hint-model"></select>
+        <p>Start the server of LM Studio or Ollama on this computer. Your task and code go there and nowhere else.</p>
+      </details>
     </div>
   </section>
   <div id="dock"></div>
@@ -135,6 +155,8 @@
   </ol>
   <h3>Your files</h3>
   <p>Press New and paste the code, or use Open files. The + adds a file, a double-click on a tab renames it. Every .c file is compiled; a .h file is used where a <code>#include "name.h"</code> names it. Format (Shift+Alt+F) tidies the spacing of the open file and changes nothing else; its style and the font are in Options. Your work is kept in this browser and is never uploaded.</p>
+  <h3>Hints</h3>
+  <p>Hints, next to Watches, is for when you are stuck. A language model that runs on your own computer (LM Studio or Ollama) reads your task, your code and what GCC says about it, and answers with a short hint. It does not write the program for you, also when you ask it to. It can be wrong: GCC and GDB decide.</p>
   <h3>Memory</h3>
   <p>Resources, next to Build messages, shows, once you tick Track memory there, what your program got with <code>malloc</code> and gave back with <code>free</code>: per line, now and in total, and every block with what became of it. A block that no pointer reaches any more is marked while you step. A click on a line goes there. While it is ticked, a small note-taker of this site is linked into your program; without it, nothing is. It also lists the values gcc thinks are used before they are set. It needs the real GCC, not the Lite interpreter.</p>
   <h3>Windows</h3>

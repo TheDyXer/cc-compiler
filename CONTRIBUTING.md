@@ -42,6 +42,7 @@ like; to suggest a better shared set-up, change `contributor-setup/`.
 | `src/format.js` | The Format button: clang-format, held to changing white space only |
 | `src/dock.js` | The windows of a wide screen (Dockview) |
 | `src/heap.js` | What the heap tracker's log means (Resources); the tracker itself is in `src/engine-gcc.js` |
+| `src/hint.js` | Hints from a language model on the visitor's own computer |
 | `src/term.js`, `src/sw.js`, `src/examples.js` | Console text, service worker, the example programs |
 | `src/doc.html`, `docs/*.md`, `src/licenses.html` | The site's other pages |
 | `image/` | Builds the disk image (Alpine + gcc + gdb). Only needed to change what is inside it |
