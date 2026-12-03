@@ -26,10 +26,10 @@ The stages can be done in any order.
 
 | Stage | What | Size | Taken by |
 | --- | --- | --- | --- |
-| 4 | Memory tab (browse addresses, edit memory by hand). Pointers tab with arrows in the code; heap structures drawn as boxes | medium | free |
-| 5 | Phones: optimise the site for mobile. Today there is a one-column page below 820 px that has never been tried on a real phone. Not in the plan file yet: start with a list of what is wrong on a real phone | not estimated | free |
-| 6 | Small ones, each on its own: cancel a Build; format on save; more fonts; docs for Visualize and looking back; a panel in a browser window of its own | small each | free |
-| 7 | Engine, each on its own: keep one gdb alive between sessions; several CPU cores; C++ | not estimated | free |
+| 4 | Memory tab (browse addresses, edit memory by hand). Pointers tab with arrows in the code; heap structures drawn as boxes | medium | TheDyXer, in progress |
+| 5 | Phones: optimise the site for mobile. Today there is a one-column page below 820 px that has never been tried on a real phone. Not in the plan file yet: start with a list of what is wrong on a real phone | not estimated | TheDyXer, in progress |
+| 6 | Small ones, each on its own: cancel a Build; format on save; more fonts; docs for Visualize and looking back; a panel in a browser window of its own | small each | TheDyXer, in progress |
+| 7 | Engine, each on its own: keep one gdb alive between sessions; several CPU cores; C++ | not estimated | TheDyXer, in progress |
 
 **Open questions, owner decides before the part is built:**
 
