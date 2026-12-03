@@ -122,7 +122,8 @@ programs, not people, can drive it.
 1. **Your breakpoints are sent.** Each red dot becomes a command such as `-break-insert -f "week.c:5"`.
 2. **The program runs until GDB stops it.** GDB then reports why (a breakpoint, the end of a step, a crash) and
    where. The page asks two more questions, "what is the call stack?" and "what are the arguments?", and moves the
-   yellow arrow to the line that runs next.
+   yellow arrow to the line that runs next. GDB lists only the newest 200 calls: endless recursion crashes some
+   130,000 calls deep, and listing all of them took minutes.
 3. **The panels are filled.** Watches asks GDB for the function's arguments and local variables. A plain number comes
    back as it is. An array, a struct or a pointer is opened through GDB, part by part, up to 100 elements and 3
    levels deep. A value that differs from the one at the previous stop is shown in red: the page remembers the old

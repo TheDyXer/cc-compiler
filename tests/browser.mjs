@@ -455,6 +455,13 @@ async function rough() {
     assert.match(crash, /main\.c line 5: Segmentation fault$/);     // inside strcpy, shown at the caller's line
     assert.ok(await page.run(`document.getElementById("pc").dataset.kind`), "the line is marked");
     await page.run(`T.key("F8", { shiftKey: true })`);
+    // endless recursion: Debug stops at the crash in seconds; the call stack lists the newest calls and says so
+    await code("int f(int n)\n{\n    return f(n + 1) + n;\n}\nint main(void)\n{\n    return f(0);\n}\n");
+    await page.run(`T.key("F8")`);
+    log(await state("/^Crashed in f\\(\\), main\\.c line [1-3]/", 30000));
+    await page.wait(`T.stack().length === 200`, 10000);
+    assert.equal(await page.run(`document.querySelector("#stack li:last-child").textContent`), "… and more calls before these: only the newest 200 are listed.");
+    await page.run(`T.key("F8", { shiftKey: true })`);
 
     // 4. the Options box: -Werror turns the unused variable into an error
     await code("int main(void)\n{\n    int unused;\n    return 0;\n}\n");

@@ -6,7 +6,7 @@
 //   start(mode, bps)   mode: "run" | "continue" (debug to the first breakpoint) | "step" (debug, stop at main)
 //   resume(mode)       "continue" | "next" | "step" | "out"
 //   pause(), stop(), input(text), eof(), setBreakpoints(bps)
-//   stack() -> [{ fn, args, file, line }]      vars(i) -> { args, locals }      watch(text, i) -> node
+//   stack() -> [{ fn, args, file, line }], then { more: true } when there are more calls than gdb lists      vars(i) -> { args, locals }      watch(text, i) -> node
 //   heap() -> { events, cut, lost, stack, rss } | null    what a program built with tracking got from malloc and gave back
 //   look() -> snapshot | null        every pointer in scope and the variables and blocks around them (gdb-look.js)
 //   place(text, i) -> address      memory(addr, n) -> bytes, null where there is nothing      poke(addr, bytes)      maps() -> [{ from, to, perm, name }]
@@ -44,6 +44,8 @@ const SHIM_SOURCE = "#include <stdio.h>\n__attribute__((constructor)) static voi
 const HEAP = "/tmp/.cc-heap.o", HEAP_LOG = "/tmp/.cc-heap", CAP = 200000;
 const LOOK_MAX = 60;                 // blocks whose insides look() reads
 const LIVE_MAX = 2000;               // above this many blocks in use a stop does not look for the ones no pointer reaches
+// the calls gdb lists at a stop, newest first: each costs about 2 ms of every stop, and endless recursion is 130,000 deep
+const STACK_MAX = 200;
 const WRAP = "/tmp/.cc-wrap";        // the linker options that send these calls through the tracker, as a response file
 const WRAPPED = ["malloc", "calloc", "realloc", "free", "strdup", "strndup", "aligned_alloc", "reallocarray", "getline", "asprintf"];
 const HEAP_SOURCE = `#define _GNU_SOURCE
@@ -170,9 +172,10 @@ const pure = (files) => files.every((f) => !/__(DATE|TIME|TIMESTAMP)__|#\s*embed
 const READ_LOG = `n=$(od -A n -t u8 -N 8 "$0" | tr -d " "); [ "$n" -gt ${CAP} ] && n=${CAP}; head -c $((32 + 32 * n)) "$0"`;
 // gdb's side while the program is paused: -cc-heap FROM MAX gives the events from FROM on as "op addr size file line"
 // (the line comes from the call's address), which live blocks no pointer reaches (not above MAX blocks, nor with several
-// threads, whose stacks would have to be searched too), and how many bytes of stack are in use. The roots are only the
-// variables in scope in each frame up to main, the registers an unfinished expression keeps its values in, and the
-// program's own .data and .bss: the whole stack or the whole writable page gave wrong answers (docs/plans).
+// threads, whose stacks would have to be searched too, nor when main is further out than gdb lists), and how many bytes
+// of stack are in use. The roots are only the variables in scope in each frame up to main, the registers an unfinished
+// expression keeps its values in, and the program's own .data and .bss: the whole stack or the whole writable page gave
+// wrong answers (docs/plans).
 // No imports: each module is a file the visitor would have to download.
 const HEAP_PY = "/tmp/.cc-heap.py", LOOK_PY = "/tmp/.cc-look.py";
 const HEAP_PY_SOURCE = `import gdb
@@ -380,6 +383,7 @@ export class GccEngine {
   #bps = [];            // what the page wants
   #ids = new Map();     // "file:line" -> gdb's breakpoint number
   #frames = [];
+  #cut = false;         // there are more calls than #frames: main and the first ones are further out
   #thread = "1";
   #finishing = "";      // the function a "step out" is leaving
   #interrupting = null; // settles when the stop we asked for arrives
@@ -635,6 +639,7 @@ export class GccEngine {
       quiet("-gdb-set debuginfod enabled off"),
       quiet('-interpreter-exec console "maint set bfd-sharing off"'),      // a new program with the old one's size and second is still another one
       mi.send("-gdb-set startup-with-shell off"),
+      mi.send(`-gdb-set backtrace limit ${STACK_MAX}`),      // also for the Python of gdb-look.js and the heap tracker
       mi.send(`-environment-cd ${PROJECT}`),
       ...(this.cpp ? [quiet("-enable-pretty-printing"), ...CPP_GDB.map((c) => quiet(`-interpreter-exec console ${miQuote(c)}`))] : []),
     ]);
@@ -752,17 +757,18 @@ export class GccEngine {
     }));
     const main = frames.findIndex((f) => f.fn === "main");
     if (main >= 0) frames = frames.slice(0, main + 1);      // what starts main() is not the programmer's business
+    const cut = main < 0 && frames.length >= STACK_MAX;
     const at = frames.findIndex((f) => f.file);
     const crash = reason === "signal-received" && !sigint;
     if (at < 0 && !crash && !sigint) { await mi.send("-exec-continue").catch(() => {}); return; }    // stepped out of the program's own code: run on, as gdb's "next" does
-    if (at < 0 && sigint && main < 0) {
+    if (at < 0 && sigint && main < 0 && !cut) {
       // Paused before main() was reached (the system is still loading the program): go on to main's first line,
       // which is where the person who pressed Pause can see something.
       await mi.send("-break-insert -t main").catch(() => {});
       await mi.send("-exec-continue").catch(() => {});
       return;
     }
-    this.#frames = frames;
+    this.#frames = frames; this.#cut = cut;
     const where = frames[at] || { file: "", line: 0, fn: frames[0]?.fn || "??" };
     const base = { file: where.file, line: where.line, fn: where.fn, frame: Math.max(at, 0) };
     if (crash) return void this.#emit({ state: "error", debug: true, signal: d["signal-name"], msg: d["signal-meaning"] || MEANING[d["signal-name"]] || "", ...base });
@@ -815,7 +821,7 @@ export class GccEngine {
   // ---------- looking at a paused program ----------
   get #live() { return !!this.mi && (this.state === "paused" || this.state === "error"); }
 
-  async stack() { return this.#live ? this.#frames.map(({ fn, args, file, line }) => ({ fn, args, file, line })) : []; }
+  async stack() { return this.#live ? [...this.#frames.map(({ fn, args, file, line }) => ({ fn, args, file, line })), ...(this.#cut ? [{ more: true }] : [])] : []; }
 
   async vars(i = 0) {
     if (!this.#live || !this.#frames[i]) return { args: [], locals: [] };

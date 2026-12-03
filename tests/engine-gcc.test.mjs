@@ -260,6 +260,29 @@ test("debug: a crash stops on its line with the variables still readable", async
   assert.equal(eng.state, "idle");
 });
 
+// Endless recursion ends when the stack (8 MB here) is full, some 130,000 calls deep: listing all of them took gdb minutes
+const ENDLESS = [{ name: "main.c", text: '#include <stdio.h>\n#include <stdlib.h>\nint f(int n)\n{\n    int a[4];\n    a[0] = n;\n    return f(n + 1) + a[0];\n}\nint main(void)\n{\n    char *m = malloc(10);\n    printf("%d\\n", f(0) + m[0]);\n    return 0;\n}\n' }];
+test("debug: endless recursion stops at its crash in seconds; the newest 200 calls are listed and the list says there are more", async () => {
+  for (const track of [false, true]) {          // the second session has the first one's gdb: the limit holds there too
+    reset();
+    assert.equal((await eng.build(ENDLESS, undefined, track)).ok, true);
+    const t = Date.now();
+    await eng.start("continue", []);
+    const s = await next(["paused", "exited", "error"], 30000);
+    assert.deepEqual([s.state, s.debug, s.signal, s.file, s.line, s.fn], ["error", true, "SIGSEGV", "main.c", 4, "f"]);      // its start: the call finds no room
+    const [st, v, lk, h] = [await eng.stack(), await eng.vars(1), await eng.look(), await eng.heap()];
+    assert.ok(Date.now() - t < 15000, `${Date.now() - t} ms`);
+    assert.equal(st.length, 201);
+    assert.ok(st.slice(1, 200).every((f) => f.fn === "f" && f.file === "main.c" && f.line === 7), JSON.stringify(st.slice(195)));
+    assert.deepEqual(st[200], { more: true });
+    assert.ok(+v.args[0].value > 100000, `n = ${v.args[0].value}`);
+    assert.deepEqual([lk.frames.length, lk.frames.every((f) => f.fn === "f")], [64, true]);
+    if (track) assert.deepEqual([h.events.length, h.lost, h.stack], [1, null, null], "the blocks no pointer reaches are not looked for: main is out of reach");
+    else assert.equal(h, null);
+    await eng.stop();
+  }
+});
+
 test("debug: a breakpoint set while the program waits for input is hit; Pause shows where it waits", async () => {
   reset();
   const src = '#include <stdio.h>\nint main(void)\n{\n    int n = 0;\n    scanf("%d", &n);\n    n = n * 2;\n    printf("%d\\n", n);\n    return 0;\n}\n';
@@ -637,6 +660,25 @@ int main(void)
   assert.deepEqual(l.filter((p) => p.name === "p").map((p) => [p.frame, p.target.label]), [[0, "NULL"], [1, "b"], [2, "a"]]);
   await eng.stop();
   assert.equal(await eng.look(), null, "nothing to look at");
+});
+
+test("pointers: more than 64 calls deep, a pointer to a call that is not shown says so; where the stack ends is never guessed", async () => {
+  reset();
+  const files = [{ name: "main.c", text: "#include <stdio.h>\nint depth(int n, int *p)\n{\n    if (n == 0) {\n        return *p;\n    }\n    return depth(n - 1, p) + 1;\n}\nint main(void)\n{\n    int x = 5;\n    int *q = &x;\n    int r = depth(70, q);\n    printf(\"%d\\n\", r);\n    return 0;\n}\n" }];
+  assert.equal((await eng.build(files, undefined, true)).ok, true);
+  await eng.start("continue", [{ file: "main.c", line: 5 }, { file: "main.c", line: 14 }]);
+  assert.equal((await next(["paused"])).line, 5);
+  let snap = await eng.look();
+  const p = pointers(snap, heapState((await eng.heap()).events), files).find((x) => x.name === "p" && x.frame === 0);
+  assert.equal(snap.frames.length, 64);
+  assert.deepEqual([p.target.kind, p.target.label], ["far", "the stack of an earlier call, not shown"]);
+  assert.equal(snap.top, 0, "main's frame is out of reach: where the stack ends is not known");
+  await eng.resume("continue");
+  assert.equal((await next(["paused"])).line, 14);
+  snap = await eng.look();
+  assert.ok(snap.top > snap.low, `top - low = ${snap.top - snap.low}`);
+  assert.equal(pointers(snap, null, files).find((x) => x.name === "q").target.label, "x");
+  await eng.stop();
 });
 
 test("memory: bytes, places by name, changing them, what is mapped where", async () => {

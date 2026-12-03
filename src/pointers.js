@@ -32,6 +32,7 @@ export function pointers(snap, st, files) {
     }
     if (p.k === "static") return t("static", "the program's own data");
     if (p.k === "stack") return t("stack", "the stack, where no variable is");
+    if (p.k === "far") return t("far", "the stack of an earlier call, not shown");
     if (p.k === "dead") return t("dead", "a function that has returned");
     if (p.k === "bad") return t("bad", "nothing (no memory there)");
     return t("mem", st ? "memory that is not from malloc" : "memory, maybe from malloc");

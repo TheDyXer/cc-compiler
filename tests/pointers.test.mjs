@@ -25,6 +25,8 @@ test("another file, NULL, freed, text: a tag and no wire; on the same line no wi
   assert.deepEqual(text(a, 4), ["calm: n → NULL"]);
   assert.deepEqual(text(a, 5), ["bad: d → a function that has returned"]);
   assert.deepEqual(text(a, 6), ['calm: s → "a\\"b"']);
+  const st = heapState([{ op: 1, addr: 0x900, size: 8, file: "a.c", line: 5 }]);
+  assert.deepEqual(text(arrows(list([ptr("f", 0, 8, "far")], st), "a.c"), 8), ["calm: f → the stack of an earlier call, not shown"], "a call too far out to be shown: no block, nothing bad");
   assert.deepEqual(text(a, 7), ["self → self", "to: self ◂ self"]);
   assert.deepEqual(a.wires, []);
   assert.deepEqual(arrows(list([ptr("p", 0, 3, "var", "t", 20)]), "other.c").tags.size, 0);

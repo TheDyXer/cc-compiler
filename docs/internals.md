@@ -134,8 +134,8 @@ read while the program is paused.
   result while the next call runs (`mk(1, mk(2, 0, 0), mk(3, 0, 0))`); at a stop the innermost frame stands between two
   statements, where what is left in them is old. Taking the whole stack kept dead loop variables alive, and the whole
   writable page of `.data` is partly heap in musl. Memory is not looked at word by word: all block addresses share their
-  upper five bytes, and `bytes.find` looks for those. The check is skipped above 2,000 live blocks, and with several
-  threads (their stacks would be roots too); the tab then says so, and a block that lost its pointer meanwhile has no
+  upper five bytes, and `bytes.find` looks for those. The check is skipped above 2,000 live blocks, with several
+  threads (their stacks would be roots too), and more than 200 calls deep (`main` is out of reach); the tab then says so, and a block that lost its pointer meanwhile has no
   "since". It imports nothing: each Python module is a file the visitor would download.
 - **The page** (`src/heap.js`) turns the events into blocks and lines, and says "no pointer left" only after two
   checks in a row: a block a function just returned is only in a register until the line stores it. A kept stop
@@ -260,10 +260,13 @@ the only one the engine acts on is `*stopped`. Stops are handled one after the o
    printed arrives before "exited". GDB gives the exit code in octal.
 2. A SIGINT stop that the engine itself asked for (to place a breakpoint) is swallowed.
 3. Otherwise the engine asks `-stack-list-frames` and `-stack-list-arguments --simple-values`, and cuts the stack at
-   `main`: what starts `main` is not the programmer's business.
+   `main`: what starts `main` is not the programmer's business. GDB lists only the newest 200 calls (`set backtrace
+   limit`, once per GDB): each costs about 2 ms of every stop, and endless recursion crashes some 130,000 calls deep,
+   where the whole list took GDB minutes. The same limit holds for the Python below. A cut list ends in `{ more: true }`,
+   and the Call stack panel says that there are more.
 4. If no frame is in the project's own files and it is neither a crash nor a Pause, the program stepped out of its
    code (past the end of `main`): `-exec-continue`, as GDB's own `next` does.
-5. A Pause that lands before `main` is reached (the loader is still running) sets a temporary breakpoint on `main`
+5. A Pause that lands before `main` is reached (the loader is still running; not a cut list) sets a temporary breakpoint on `main`
    and continues, so the person who pressed Pause sees a line.
 6. Otherwise the page gets `paused` with file, line, function, the index of the first frame in the project's code
    and the reason: `breakpoint`, `step` or `pause`. After a step out it also gets the function's return value. A
@@ -287,13 +290,15 @@ arrives: in the first moments of a session GDB is busy starting the program, and
   the real reason, for example `No symbol "x" in current context.`
 
 **Pointers** (`look()`, [`src/gdb-look.js`](../src/gdb-look.js)): an MI command in gdb's Python, sourced once per session when one of
-the two windows or the arrows first ask. `-cc-look 60 TRACKED` returns every frame up to `main` with its variables and their
+the two windows or the arrows first ask. `-cc-look 60 TRACKED` returns every frame up to `main` (at most 64) with its variables and their
 addresses, every pointer in them (through structs and arrays, 3 deep, 100 elements), what each points to, and, when memory is
 tracked, the insides of up to 60 live blocks that pointers lead to, read with the type of the pointer.
 
 - **What it points to** is looked up in this order: NULL, a function, a variable and the part of it (`t[1]`, `s.next`; the
   pointer's own type decides where to stop), just past the end of an array, the stack, below the stack (a function that has
-  returned), the program's data or a string literal, readable, not readable. Blocks, also freed ones, are named on the page
+  returned), the program's data or a string literal, the stack of a call further out than the frames shown, readable, not
+  readable. Where `main`'s frame begins is taken only from `main` itself; until it has been among the frames, the stack is
+  taken to be the 8 MB it can be here. Blocks, also freed ones, are named on the page
   from the tracker's log ([`src/pointers.js`](../src/pointers.js)).
 - **Not set yet.** A variable whose line comes later than the current one is skipped, as is one whose own line is about to run:
   the pc is the first address of that line. In a caller, whose line holds the call under way, only a `for` counts as set.

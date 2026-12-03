@@ -1,16 +1,17 @@
 // gdb's side of the Pointers and Memory windows, in gdb's own Python (engine-gcc.js loads it when one of them asks).
 // -cc-look MAXOBJ TRACKED answers for the paused program (TRACKED: 1 when the heap tracker's command is loaded too):
-//   frames: innermost first, up to main: { fn, file, line, vars }      globals: the program's own variables outside functions
+//   frames: innermost first, up to main, at most 64: { fn, file, line, vars }      globals: the program's own variables outside functions
 //   a variable: { n name, t type, a address, s size, f file, l line of its declaration, set, rows }
 //     set: 1 it has had its turn, 0 the program has not come to its line yet (its value is garbage), 2 a call in its own line is under way
 //     rows: what to show of it, [{ n, v text, to }], to = the address a pointer holds
 //   ptrs: every pointer in a variable or in a block: { n, t, at, to, fr frame number | -1 global | -2 in a block, own address of
 //     the variable or block it lies in, f, l, set, k, lb, tf, tl }. k says what it points to:
 //     null | var (lb its name, tf:tl its declaration) | end (just past the end of lb) | fn | text (lb the characters) | static
-//     | stack (no variable there) | dead (below the stack: a function that has returned) | mem (readable) | bad (not readable)
+//     | stack (no variable there) | far (the stack of a call further out than the frames) | dead (below the stack: a function
+//     that has returned) | mem (readable) | bad (not readable)
 //     A block from malloc is mem here: heap.js knows the blocks, freed ones too.
 //   objs: the blocks in use that pointers lead to, by the tracker's log: { a, s, t, rows }, at most MAXOBJ
-//   low, top: where the stack in use begins and ends
+//   low, top: where the stack in use begins and ends; top 0: not known yet (main has not been among the frames)
 // No imports: each module is a file the visitor would have to download.
 export const LOOK_PY_SOURCE = `import gdb
 PTR, ARR, STR, UNI, REF = gdb.TYPE_CODE_PTR, gdb.TYPE_CODE_ARRAY, gdb.TYPE_CODE_STRUCT, gdb.TYPE_CODE_UNION, gdb.TYPE_CODE_REF
@@ -55,14 +56,10 @@ class Look(gdb.MICommand):
                 break
             f = f.older()
         self.low = int(frames[0].read_register("sp"))
-        if not self.top:
-            was = gdb.selected_frame()
-            frames[-1].select()
-            try:
-                self.top = int(gdb.execute("info frame", False, True).split("frame at ")[1].split(":")[0], 16)
-            except (IndexError, ValueError):
-                pass
-            was.select()
+        main = frames[-1].name() == "main"
+        if main and not self.top:
+            self.top = self.begins(frames[-1])      # main runs once: where its frame begins holds for the whole run
+        self.edge = self.top if main else self.begins(frames[-1])      # above it: calls not shown
         out, self.vars, todo = [], [], []
         for k, f in enumerate(frames):
             sal, vs = f.find_sal(), []
@@ -104,6 +101,16 @@ class Look(gdb.MICommand):
         for p in self.ptrs:
             self.name(p)
         return {"frames": out, "globals": gl, "ptrs": self.ptrs, "objs": objs, "low": str(self.low), "top": str(self.top)}
+    def begins(self, f):
+        # where a frame begins (the stack grows down from there)
+        was = gdb.selected_frame()
+        f.select()
+        try:
+            return int(gdb.execute("info frame", False, True).split("frame at ")[1].split(":")[0], 16)
+        except (IndexError, ValueError):
+            return 0
+        finally:
+            was.select()
     def take(self, s, f, k, on, vs, todo):
         try:
             v = s.value(f) if f else s.value()
@@ -246,7 +253,7 @@ class Look(gdb.MICommand):
         if b:
             p.update(b)
             return
-        if self.low <= to < self.top:
+        if self.low <= to < self.edge:
             p["k"] = "stack"
             return
         if self.low - 8388608 <= to < self.low:
@@ -274,7 +281,8 @@ class Look(gdb.MICommand):
             return
         try:
             self.inf.read_memory(to, 1)
-            p["k"] = "mem"
+            # up to main's frame, or while it is not known up to the 8 MB a stack has here
+            p["k"] = "far" if self.low <= self.edge <= to < (self.top or self.low + 8388608) else "mem"
         except gdb.MemoryError:
             p["k"] = "bad"
     def past(self, to, t, k):

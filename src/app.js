@@ -924,7 +924,7 @@ $("watch-form").addEventListener("submit", (e) => {
 });
 function renderStack() {
   $("stack").innerHTML = frames.length
-    ? frames.map((f, i) => `<li><button class="fr${i === frameSel ? " on" : ""}" data-fr="${i}" title="Show the variables of this function"><b>${esc(f.fn)}</b>(${esc(f.args)})<span>${f.file ? `${esc(f.file)}, line ${f.line}` : "inside a library"}</span></button></li>`).join("")
+    ? frames.map((f, i) => f.more ? `<li class="none">… and more calls before these: only the newest ${i} are listed.</li>` : `<li><button class="fr${i === frameSel ? " on" : ""}" data-fr="${i}" title="Show the variables of this function"><b>${esc(f.fn)}</b>(${esc(f.args)})<span>${f.file ? `${esc(f.file)}, line ${f.line}` : "inside a library"}</span></button></li>`).join("")
     : '<li class="none">Shows which function called which, while the program is paused.</li>';
 }
 $("stack").addEventListener("click", (e) => {
@@ -975,7 +975,7 @@ function renderRes() {
     h += `<dl class="nums">${num("In use now", `${bytes(s.now)} in ${plural(s.live.size, "block")}`)}${num("Most at once", bytes(all.peak))}${num("Total", `${bytes(all.total)} in ${plural(all.blocks.length, "call")}`)}` +
       (heapAt && heapAt.stack != null ? num("Stack in use", bytes(heapAt.stack)) : "") + (ended && heap.rss ? num("Whole program, most at once", bytes(heap.rss * 1024)) : "") + "</dl>";
     if (heap.cut) h += `<p class="hint">The program made more than 200,000 of these calls: only the first 200,000 are counted.</p>`;
-    if (heapAt && !heapAt.checked && s.live.size) h += `<p class="hint">Not checked here: which blocks no pointer reaches. That is left out above 2,000 blocks in use, and with several threads.</p>`;
+    if (heapAt && !heapAt.checked && s.live.size) h += `<p class="hint">Not checked here: which blocks no pointer reaches. That is left out above 2,000 blocks in use, with several threads, and more than 200 calls deep.</p>`;
     if (!all.blocks.length) h += `<p class="hint">This program got no memory with ${CPP ? "new or " : ""}malloc.</p>`;
     else {
       const nowAt = perLine(s.blocks), rows = [...perLine(all.blocks).values()].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
