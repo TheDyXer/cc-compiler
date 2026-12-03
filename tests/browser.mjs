@@ -10,10 +10,10 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const shots = root + "out/shots/";
 mkdirSync(shots, { recursive: true });
 const which = process.argv[2] || "all";
-const base = process.env.CC_URL || "http://127.0.0.1:8792/";
 // what the disk image costs a visitor: how many requests, how many bytes (local server only)
 const img = { n: 0, bytes: 0 }, served = [];
-const server = process.env.CC_URL ? null : await serve(8792, { "/": root + "dist/site" }, (path, bytes) => { served.push(path); if (path.startsWith("/img/")) { img.n++; img.bytes += bytes; } });
+const server = process.env.CC_URL ? null : await serve(0, { "/": root + "dist/site" }, (path, bytes) => { served.push(path); if (path.startsWith("/img/")) { img.n++; img.bytes += bytes; } });
+const base = process.env.CC_URL || `http://127.0.0.1:${server.address().port}/`;      // a free port: two runs do not get in each other's way
 const imgCost = () => `image: ${img.n} requests, ${(img.bytes / 1048576).toFixed(1)} MB`;
 
 // small helpers that live in the page
@@ -51,6 +51,7 @@ async function scenario(name, query, engineKind) {
     await page.run(HELPERS);
     const chip = await page.wait(`T.chip().startsWith("${engineKind}|") && T.chip()`, 90000);
     log("engine ready: " + chip + (server ? " | " + imgCost() : ""));
+    if (server) assert.ok(!served.some((p) => /^\/img\/cpp-/.test(p)), "the C page downloads nothing of C++");
     await page.shot(`${shots}${name}-1-ready.png`);
 
     // 1. Run the first example
@@ -256,6 +257,7 @@ async function history(name, query, engineKind) {
       // 8. a crash ends the recording on the crashing line, and Back still works
       await page.run(`T.setCode(${JSON.stringify('#include <string.h>\nint main(void)\n{\n    char *p = 0;\n    strcpy(p, "boom");\n    return 0;\n}\n')}); T.vis()`);
       log("Visualize a crash: " + (await state("/^Crashed in .*main\\.c line 5/", 30000)));
+      await page.wait(`!document.getElementById("h-back").disabled`, 5000);      // its values are in
       await page.run("T.back()");
       assert.match(await page.run("T.state()"), /^Looking back: /);
       await page.run(`T.key("F8", { shiftKey: true })`);
@@ -590,7 +592,7 @@ async function windows() {
   const page = await openPage(base + "?engine=lite");
   const log = (m) => console.log(`[windows] ${m}`);
   const groups = () => page.run(`[...document.querySelectorAll("#dock .dv-groupview")].map((g) => [...g.querySelectorAll(".dv-tab")].map((t) => t.dataset.tabPanelId).join("+")).sort().join(" | ")`);
-  const STANDARD = "console+build+res | editor | stack | watches";
+  const STANDARD = "console+build+res+ptrs+mem | editor | stack | watches";
   const key = async (k, code, modifiers = 0) => { for (const type of ["rawKeyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: code, modifiers }); };
   const width = (sel) => page.run(`document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect().width`);
   // a drag as the browser sends it: Dockview reads the events, not the mouse
@@ -602,29 +604,30 @@ async function windows() {
   try {
     await page.wait("document.readyState === 'complete'");
     await page.run(HELPERS);
-    await page.wait(`document.body.classList.contains("docked") && document.querySelectorAll("#dock .dv-tab").length === 6`, 20000);
+    await page.wait(`document.body.classList.contains("docked") && document.querySelectorAll("#dock .dv-tab").length === 8`, 20000);
     assert.equal(await groups(), STANDARD);
     assert.ok(await width('.dv-tab[data-tab-panel-id="watches"]') > 0);
+    assert.deepEqual(await page.run(`[...document.querySelectorAll(".dv-default-tab-action")].filter((x) => !x.checkVisibility()).map((x) => x.closest(".dv-tab").dataset.tabPanelId)`), ["editor"], "only the code cannot be closed");
     await page.shot(`${shots}windows-1-standard.png`);
 
     await drag('.dv-tab[data-tab-panel-id="watches"]', "#out");
-    assert.equal(await groups(), "console+build+res+watches | editor | stack");
+    assert.equal(await groups(), "console+build+res+ptrs+mem+watches | editor | stack");
     await page.wait(`/"watches"/.test(JSON.stringify(JSON.parse(localStorage.getItem("cc.v1")).layout.dock.grid))`, 3000);      // saved a moment later
     await page.send("Page.reload");
-    await page.wait(`document.readyState === "complete" && document.querySelectorAll("#dock .dv-tab").length === 6`, 20000);
+    await page.wait(`document.readyState === "complete" && document.querySelectorAll("#dock .dv-tab").length === 8`, 20000);
     await page.run(HELPERS);
-    assert.equal(await groups(), "console+build+res+watches | editor | stack", "the layout outlives a reload");
+    assert.equal(await groups(), "console+build+res+ptrs+mem+watches | editor | stack", "the layout outlives a reload");
     log("drag and reload: " + (await groups()));
 
     // closed windows keep their parts in the page; a failed build opens the build messages again
     await page.run(`T.click("#wins-btn")`);
     await page.run(`for (const id of ["watches", "build"]) document.querySelector('[data-win="' + id + '"]').click()`);
-    assert.equal(await groups(), "console+res | editor | stack");
+    assert.equal(await groups(), "console+res+ptrs+mem | editor | stack");
     assert.ok(await page.run(`!!document.getElementById("watch-in") && !!document.getElementById("build")`));
     await page.run(`document.getElementById("wins").close(); T.setCode("int main(void)\\n{\\n    return 0\\n}\\n")`);
     await page.run(`T.key("F9", { ctrlKey: true })`);
     await page.wait(`/^Build failed/.test(T.state())`, 15000);
-    assert.equal(await groups(), "console+res+build | editor | stack");
+    assert.equal(await groups(), "console+res+ptrs+mem+build | editor | stack");
     assert.equal(await page.run(`document.querySelector('.dv-tab[data-tab-panel-id="build"]').getAttribute("aria-selected")`), "true");
     assert.match(await page.run(`document.querySelector('.dv-tab[data-tab-panel-id="build"]').textContent`), /^Build messages \(1\)/);
     await page.run(`T.click("#wins-btn"); document.querySelector('[data-win="watches"]').click(); T.click("#wins-reset")`);
@@ -638,7 +641,7 @@ async function windows() {
     await key("ArrowLeft", 37, 8);
     assert.ok(w0 > 0 && (await gw()) < g0, `Shift+Left makes Watches narrower: ${g0} -> ${await gw()}`);
     await key("ArrowDown", 40, 10);
-    assert.equal(await groups(), "console+build+res | editor | stack+watches");
+    assert.equal(await groups(), "console+build+res+ptrs+mem | editor | stack+watches");
     await page.wait(`document.activeElement.dataset.tabPanelId === "watches"`, 2000);
     await key("ArrowUp", 38, 10);
     assert.equal(await groups(), STANDARD, "Ctrl+Shift+Up splits it off again");
@@ -655,7 +658,7 @@ async function windows() {
     const codeShown = (want) => page.wait(`document.getElementById("src").checkVisibility({ visibilityProperty: true }) === ${want}`, 2000);      // Dockview moves it one frame later
     const toFront = (id) => page.run(`document.querySelector('.dv-tab[data-tab-panel-id="${id}"]').dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }))`);
     await drag('.dv-tab[data-tab-panel-id="watches"]', "#src");
-    assert.equal(await groups(), "console+build+res | editor+watches | stack");
+    assert.equal(await groups(), "console+build+res+ptrs+mem | editor+watches | stack");
     await codeShown(false);
     await page.run(`document.querySelector("#build [data-d]").click()`);
     await codeShown(true);
@@ -684,6 +687,41 @@ async function windows() {
     assert.equal(await page.run(`document.getElementById("src").value.includes("QQQ")`), false, "undo still works");
     await page.run(`T.click("#wins-btn"); T.click("#wins-reset")`);
 
+    // a window of its own in the browser: it works there, follows the theme and the keys, and comes back when that window closes
+    await page.run(`window.POPS = []; { const o = window.open; window.open = (...a) => { const w = o.apply(window, a); POPS.push(w); return w; }; }`);
+    const asClick = (js) => page.send("Runtime.evaluate", { expression: js, userGesture: true, awaitPromise: true, returnByValue: true });
+    await page.run(`T.setCode("#include <stdio.h>\\nint main(void)\\n{\\n    int a = 5;\\n    printf(\\"%d\\\\n\\", a);\\n    return 0;\\n}\\n"); T.click("#clear-bp"); T.bp(5); T.click("#wins-btn")`);
+    await asClick(`document.querySelector('[data-pop="watches"]').click()`);
+    await page.wait(`POPS.length === 1 && POPS[0].document.getElementById("tree")?.offsetHeight > 0`, 5000);
+    await page.run(`document.getElementById("wins").close()`);
+    const pop = (js) => page.run(`((d) => ${js})(POPS[0].document)`);
+    assert.equal(await page.run(`document.getElementById("tree")`), null, "it is in the other window now");
+    assert.ok(await pop(`d.getElementById("watch-form").getBoundingClientRect().bottom > d.defaultView.innerHeight - 4`), "and fills it");
+    const look = () => pop(`[getComputedStyle(d.getElementById("tree")).backgroundColor, d.documentElement.dataset.theme || "light"].join()`);
+    const light = await look();
+    await page.run(`T.click("#theme-btn")`);
+    await page.wait(`POPS[0].document.documentElement.dataset.theme === document.documentElement.dataset.theme`, 2000);
+    assert.notEqual(await look(), light, "the theme follows");
+    await page.run(`T.click("#theme-btn")`);
+    await pop(`d.dispatchEvent(new KeyboardEvent("keydown", { key: "F8", bubbles: true, cancelable: true }))`);      // a debugger key pressed there
+    await page.wait(`/^Paused/.test(T.state())`, 15000);
+    await page.wait(`/5/.test(POPS[0].document.querySelector(".row .v")?.textContent)`, 5000);
+    await pop(`{ d.getElementById("watch-in").value = "a * 2"; d.getElementById("watch-form").requestSubmit(); }`);
+    await page.wait(`[...POPS[0].document.querySelectorAll(".row .v")].some((v) => v.textContent === "10")`, 5000);
+    const kept = await page.run(`JSON.stringify(JSON.parse(localStorage.getItem("cc.v1")).layout)`);
+    assert.doesNotMatch(kept, /popoutGroups":\[\{/, "the kept layout has the window inside the page");
+    await page.run(`POPS[0].close()`);
+    await page.wait(`document.getElementById("tree")?.offsetHeight > 0`, 5000);
+    assert.equal(await groups(), STANDARD);
+    await page.run(`T.key("F8", { shiftKey: true })`);
+    // a browser that blocks the window: it says so, and nothing moved
+    await page.run(`window.open = () => null; T.click("#wins-btn")`);
+    await asClick(`document.querySelector('[data-pop="stack"]').click()`);
+    await page.wait(`/blocked/.test(T.state())`, 5000);
+    await page.run(`document.getElementById("wins").close()`);
+    assert.equal(await groups(), STANDARD);
+    assert.ok(await page.run(`document.getElementById("stack").offsetHeight > 0`));
+
     // the width of the line numbers
     const n0 = await width("#gut");
     await page.run(`document.getElementById("gut-grip").focus()`);
@@ -693,16 +731,16 @@ async function windows() {
     // a phone: the one-column page, every part where index.html has it; then wide again
     await page.size(390, 844, true);
     await page.wait(`!document.body.classList.contains("docked")`, 3000);
-    assert.deepEqual(await page.run(`[document.querySelector(".editor-pane").parentElement.id, [...document.querySelector(".side").children].map((c) => c.id).join(" "), [...document.querySelectorAll(".bottom > [role=tabpanel]")].map((c) => c.id).join(" "), document.querySelectorAll(".bottom > [role=tabpanel]:not([hidden])").length, document.getElementById("wins-btn").hidden]`),
-      ["app", "watch-panel stack-panel", "console build res", 1, true]);
+    assert.deepEqual(await page.run(`[document.querySelector(".editor-pane").parentElement.id, document.getElementById("side").parentElement.className + ": " + [...document.querySelector(".side").children].map((c) => c.id).join(" "), [...document.querySelectorAll(".bottom > [role=tabpanel]")].map((c) => c.id).join(" "), document.querySelectorAll(".bottom > [role=tabpanel]:not([hidden])").length, document.getElementById("wins-btn").hidden]`),
+      ["app", "bottom: watch-panel stack-panel", "console build res ptrs mem", 1, true]);
     await page.run(`T.setCode("#include <stdio.h>\\nint main(void)\\n{\\n    printf(\\"narrow\\\\n\\");\\n    return 0;\\n}\\n"); T.key("F9")`);
     await page.wait(`/^narrow\\n/.test(T.out())`, 15000);
     await page.shot(`${shots}windows-3-phone.png`);
     await page.send("Emulation.clearDeviceMetricsOverride");
-    await page.wait(`document.body.classList.contains("docked") && document.querySelectorAll("#dock .dv-tab").length === 6`, 5000);
+    await page.wait(`document.body.classList.contains("docked") && document.querySelectorAll("#dock .dv-tab").length === 8`, 5000);
     assert.equal(await groups(), STANDARD);
     assert.match(await page.run("T.out()"), /^narrow\n/, "the console kept its text");
-    const bad = page.logs.filter((l) => /^(EXCEPTION|error)/.test(l) && !/favicon|cloudflareinsights|Executing inline script violates|\/u\/m\.js/.test(l));
+    const bad = page.logs.filter((l) => /^(EXCEPTION|error)/.test(l) && !/failed to create popout|favicon|cloudflareinsights|Executing inline script violates|\/u\/m\.js/.test(l));
     assert.deepEqual(bad, []);
 
     // a slow line: the windows come while somebody is already typing
@@ -717,7 +755,7 @@ async function windows() {
     await page.send("Input.insertText", { text: "abc" });
     const typed = await value();
     assert.equal(typed, opened.slice(0, 17) + "abc" + opened.slice(17));
-    await page.wait(`document.body.classList.contains("docked") && document.querySelectorAll("#dock .dv-tab").length === 6`, 30000);
+    await page.wait(`document.body.classList.contains("docked") && document.querySelectorAll("#dock .dv-tab").length === 8`, 30000);
     const at = () => page.run(`document.activeElement.id + "@" + document.getElementById("src").selectionStart`);
     await page.wait(`document.activeElement.id === "src"`, 3000);
     assert.equal(await at(), "src@20", "still typing in the same place");
@@ -877,7 +915,7 @@ async function theme() {
         const lum = (n) => { const h = css.getPropertyValue("--" + n).trim(); if (!/^#[0-9a-f]{6}$/i.test(h)) throw new Error("--" + n + " is " + h);
           return [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((c) => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4).reduce((a, c, i) => a + c * [.2126, .7152, .0722][i], 0); };
         const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + .05) / (y + .05); };
-        const on = { sheet: "ink muted red blue amber value c-str c-num hint", paper: "ink blue", gut: "muted ink", band: "band-ink ink", "key-top": "ink muted", "key-foot": "ink muted",
+        const on = { sheet: "ink muted red blue amber value c-str c-num hint p1 p2 p3 p4 p5 p6", paper: "ink blue", gut: "muted ink", band: "band-ink ink", "key-top": "ink muted", "key-foot": "ink muted",
           "wash-pc": "on-pc notice-ink ink c-str c-num amber", "wash-crash": "on-crash ink", "wash-frame": "on-frame ink", "wash-go": "on-go", "wash-on": "ink muted", "con-bg": "con-ink" };
         return Object.entries(on).flatMap(([bg, fgs]) => fgs.split(" ").map((fg) => [fg + " on " + bg, ratio(fg, bg)])).filter(([, r]) => r < 4.5).map(([n, r]) => n + " " + r.toFixed(2));
       })()`);
@@ -901,7 +939,7 @@ async function formatting() {
   const keys = () => page.run(`document.getElementById("src").dispatchEvent(new KeyboardEvent("keydown", { key: "F", code: "KeyF", shiftKey: true, altKey: true, bubbles: true, cancelable: true }))`);
   const edit = (what, arg) => page.run(`document.getElementById("src").focus(); document.execCommand("${what}", false, ${JSON.stringify(arg ?? null)})`);
   // makes a choice in Options and saves
-  const option = (id, value) => page.run(`new Promise((ok) => { document.getElementById("opts").addEventListener("close", () => ok(), { once: true }); T.click("#opts-btn"); document.getElementById("${id}").value = "${value}"; T.click('#opts button[value="save"]'); })`);
+  const option = (id, value) => page.run(`new Promise((ok) => { document.getElementById("opts").addEventListener("close", () => ok(), { once: true }); T.click("#opts-btn"); { const e = document.getElementById("${id}"); if (e.type === "checkbox") e.checked = ${value === true}; else e.value = "${value}"; } T.click('#opts button[value="save"]'); })`);
   const MESSY = `#include <stdio.h>\nint main(void){int i;\nfor(i=0;i<3;i++){\nprintf("%d ",i);}\n\nreturn 0;}\n`;
   const TIDY = `#include <stdio.h>\nint main(void)\n{\n    int i;\n    for (i = 0; i < 3; i++)\n    {\n        printf("%d ", i);\n    }\n\n    return 0;\n}\n`;
   const KNR = `#include <stdio.h>\nint main(void)\n{\n    int i;\n    for (i = 0; i < 3; i++) {\n        printf("%d ", i);\n    }\n\n    return 0;\n}\n`;
@@ -1015,6 +1053,24 @@ async function formatting() {
     await state("/^Ready$/");
     await reload();
     await kept(second, "google", "a new project keeps both");
+    // more fonts: the ones this computer has are offered, and one is used
+    const more = await page.run(`[...document.getElementById("font").options].map((o) => o.value)`);
+    assert.ok(more.includes("Courier New") && !more.includes("SF Mono") || process.platform !== "win32", more.join(", "));
+    await option("font", "Courier New");
+    assert.equal(await font("src"), '"Courier New", monospace');
+    await reload();
+    assert.equal(await font("src"), '"Courier New", monospace', "kept for the next visit");
+    // format on save: off at first, then the saved file and the editor are formatted
+    const saved = async () => { await page.run(`window.SAVED = null; HTMLAnchorElement.prototype.click = function () { fetch(this.href).then((r) => r.text()).then((t) => { window.SAVED = [this.download, t]; }); }; T.setCode(${JSON.stringify(MESSY)}); T.click("#save-btn")`); return page.wait("window.SAVED"); };
+    await option("style", "allman");
+    assert.deepEqual(await saved(), ["main.c", MESSY]);
+    await option("onsave", true);
+    assert.deepEqual(await saved(), ["main.c", TIDY]);
+    assert.equal(await src(), TIDY);
+    await reload();
+    assert.deepEqual(await saved(), ["main.c", TIDY], "kept for the next visit");
+    await option("onsave", false);
+    assert.deepEqual(await saved(), ["main.c", MESSY]);
     await option("font", "");
     await option("style", "llvm");
     await reload();
@@ -1121,6 +1177,36 @@ async function details() {
     await gcc.wait("document.readyState === 'complete'");
     await gcc.run(HELPERS);
     await gcc.wait(`T.chip().startsWith("gcc|")`, 90000);
+    await check("Stop cancels a Build", async () => {
+      await gcc.run(`T.setCode(${JSON.stringify("#define A(x) x+x+x+x+x+x+x+x\n#define B(x) A(A(x))\n#define C(x) B(B(x))\nint main(void)\n{\n    volatile int v = 1;\n    return C(C(v));\n}\n")}); T.key("F9")`);
+      await gcc.wait(`T.state() === "Building…" && !document.querySelector('.key[data-act="stop"]').disabled`);
+      await new Promise((r) => setTimeout(r, 700));
+      const t = Date.now();
+      await gcc.run(`T.key("F8", { shiftKey: true })`);
+      await gcc.wait(`T.state() === "Build cancelled"`, 5000);
+      assert.ok(Date.now() - t < 1500, `${Date.now() - t} ms`);
+      assert.ok(await gcc.run(`document.querySelector('.key[data-act="stop"]').disabled && !document.getElementById("src").readOnly`));
+      await gcc.run(`T.setCode("int main(void) { return 4; }\\n"); T.key("F9")`);
+      await gcc.wait(`/returned 4$/.test(T.state())`, 20000);
+    });
+    await check("CPU cores: a choice in Options, kept, with the same results", async () => {
+      const cores = '#include <stdio.h>\n#include <unistd.h>\nint main(void)\n{\n    printf("cores %ld\\n", sysconf(_SC_NPROCESSORS_ONLN));\n    return 0;\n}\n';
+      await gcc.run(`T.setCode(${JSON.stringify(cores)}); T.key("F9")`);
+      await gcc.wait(`/^Finished/.test(T.state()) && T.out().includes("cores 1")`, 20000);
+      for (const n of [2, 1]) {
+        await gcc.run(`T.click("#opts-btn"); document.getElementById("cpus").value = "${n}"; window.OLD = true; document.querySelector('#opts button[value="save"]').click()`).catch(() => {});
+        await gcc.wait("typeof OLD === 'undefined' && document.readyState === 'complete'");      // it saves first
+        await gcc.run(HELPERS);
+        await gcc.wait(`T.chip().startsWith("gcc|")`, 90000);
+        assert.equal(await gcc.run(`document.getElementById("src").value`), cores, "the code is still there");
+        await gcc.run(`T.key("F9")`);
+        await gcc.wait(`/^Finished/.test(T.state()) && T.out().includes("cores ${n}")`, 20000);
+        await gcc.run(`T.bp(5); T.key("F8")`);
+        await gcc.wait(`/^Paused in main/.test(T.state())`, 30000);
+        await gcc.run(`T.key("F8", { shiftKey: true }); T.bp(5)`);
+        await gcc.wait(`T.state() === "Stopped"`);
+      }
+    });
     await check("Visualize at an input call: the Input line has the keyboard", async () => {
       await gcc.run(`T.setCode(${JSON.stringify('#include <stdio.h>\nint main(void)\n{\n    int x = 0;\n    scanf("%d", &x);\n    printf("<%d>", x);\n    return 0;\n}\n')}); T.vis()`);
       await gcc.wait(`document.activeElement.id === "in"`, 60000);
@@ -1264,6 +1350,400 @@ async function details() {
   }
   console.log(wrong.length ? `[details] FAILED\n  ${wrong.join("\n  ")}` : "[details] OK");
   return !wrong.length;
+}
+
+// Pointers (list, arrows at the code, picture) and Memory. What they say is tested in engine-gcc.test.mjs and pointers.test.mjs.
+async function pointing() {
+  const page = await openPage(base, { width: 1500, height: 950 });
+  const log = (m) => console.log(`[pointers] ${m}`);
+  const state = (re, ms = 30000) => page.wait(`${re}.test(T.state()) && T.state()`, ms);
+  const toFront = async (id) => { await page.run(`document.querySelector('.dv-tab[data-tab-panel-id="${id}"]').dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }))`); await page.wait(`document.getElementById("${id}").offsetParent !== null`, 3000); };
+  const tags = () => page.run(`[...document.querySelectorAll("#tags .ptag")].map((b) => b.dataset.line + " " + b.textContent)`);
+  const CODE = `#include <stdio.h>
+#include <stdlib.h>
+struct node { int value; struct node *next; };
+int sum(struct node *head)
+{
+    int total = 0;
+    for (struct node *p = head; p != NULL; p = p->next)
+        total += p->value;
+    return total;
+}
+int main(void)
+{
+    int t[3] = {4, 8, 15};
+    int *mid = &t[1], *none = NULL;
+    struct node *list = malloc(sizeof *list);
+    list->value = 1;
+    list->next = malloc(sizeof *list);
+    list->next->value = 2;
+    list->next->next = NULL;
+    t[0] = sum(list);
+    free(list->next);
+    free(list);
+    return *mid;
+}
+`;
+  try {
+    await page.wait("document.readyState === 'complete'");
+    await page.run(HELPERS);
+    await page.wait(`T.chip().startsWith("gcc|")`, 90000);
+    await page.run(`T.setCode(${JSON.stringify(CODE)}); T.bp(8)`);
+    // off at first: a stop draws nothing and asks gdb nothing
+    await page.run(`T.key("F8")`);
+    await state("/^Paused in sum\\(\\), main\\.c line 8/");
+    await page.wait(`T.rows(2).length >= 2`, 5000);
+    assert.deepEqual(await tags(), []);
+    // opened while paused: the list is there without a new stop; no malloc lines yet
+    await toFront("ptrs");
+    await page.wait(`document.querySelectorAll("#ptrs-body tr[data-k]").length >= 5`, 8000);
+    assert.match(await page.run(`document.getElementById("ptrs-body").textContent`), /Tick Track memory/);
+    await page.run(`T.click('#arrows input[value="wires"]')`);
+    assert.ok(await page.run(`document.getElementById("track").checked`), "arrows track memory too");
+    await page.run(`T.key("F8", { shiftKey: true })`);
+    await state("/^Stopped/");
+    assert.deepEqual(await tags(), []);
+    await page.run(`T.key("F8")`);
+    await state("/^Paused in sum\\(\\), main\\.c line 8/");
+    await page.wait(`document.querySelectorAll("#tags .ptag").length >= 6`, 8000);
+    assert.deepEqual((await tags()).sort(), ["13 t[1] ◂ mid", "14 mid → t[1]", "14 none → NULL", "15 16 B block ◂ p, head, list", "15 list → 16 B block", "4 head → 16 B block", "7 p → 16 B block"].sort());
+    // geometry: every tag right of its code, none on another; each arrow ends at its filled tag; wires pass no code they cross
+    const geo = await page.run(`(() => {
+      const box = (e) => e.getBoundingClientRect(), T0 = [...document.querySelectorAll("#tags .ptag")], bad = [];
+      for (const [i, a] of T0.entries()) { const A = box(a); for (const b of T0.slice(i + 1)) { const B = box(b); if (A.left < B.right && B.left < A.right && A.top < B.bottom && B.top < A.bottom) bad.push(a.textContent + " on " + b.textContent); } }
+      const r = document.createRange(), lines = document.getElementById("hl").textContent.split("\\n"), w = document.createTreeWalker(document.getElementById("hl"), NodeFilter.SHOW_TEXT);
+      const right = new Map(); let line = 1, n; while ((n = w.nextNode())) { for (let k = 0; k < n.data.length; k++) { if (n.data[k] === "\\n") { line++; continue; } if (n.data[k] === " ") continue; r.setStart(n, k); r.setEnd(n, k + 1); right.set(line, Math.max(right.get(line) || 0, r.getBoundingClientRect().right)); } }
+      for (const a of T0) if (box(a).left < right.get(+a.dataset.line)) bad.push(a.textContent + " on the code");
+      for (const g of document.querySelectorAll("#tags g")) {
+        const to = T0.find((a) => a.dataset.k === g.dataset.k && a.classList.contains("to")), tip = box(g.querySelector(".tip")), B = box(to);
+        if (Math.abs(tip.left - B.right) > 3 || tip.top < B.top - 2 || tip.bottom > B.bottom + 2) bad.push("the tip of " + to.textContent + " is at " + tip.left + ", the tag ends at " + B.right);
+        const W = g.querySelector(".w"), len = W.getTotalLength(), m = W.getScreenCTM();
+        for (let d = 0; d < len; d += 3) { const q = W.getPointAtLength(d).matrixTransform(m), l = Math.floor((q.y - box(document.getElementById("src")).top - 8) / 21) + 1; if (q.x < (right.get(l) || 0)) { bad.push("a wire of " + to.textContent + " crosses the code of line " + l); break; } }
+      }
+      return { bad, wires: document.querySelectorAll("#tags g").length };
+    })()`);
+    assert.deepEqual(geo, { bad: [], wires: 2 });
+    // one target alone under the mouse; a click goes to the target
+    await page.run(`document.querySelector('#tags .ptag[data-line="14"]').dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))`);
+    assert.deepEqual(await page.run(`[document.querySelectorAll("#tags .ptag.dim").length, document.querySelectorAll("#tags .ptag:not(.dim)").length]`), [5, 2]);
+    await page.run(`document.querySelector('#tags .ptag[data-line="14"]').dispatchEvent(new MouseEvent("mouseout", { bubbles: true }))`);
+    assert.equal(await page.run(`document.querySelectorAll(".dim").length`), 0);
+    await page.run(`[...document.querySelectorAll("#tags .ptag")].find((b) => b.textContent.startsWith("mid")).click()`);
+    assert.equal(await page.run(`document.getElementById("src").value.slice(document.getElementById("src").selectionStart).split("\\n")[0].trim()`), "int t[3] = {4, 8, 15};");
+    // the other style: from name to name; every arrow begins and ends at the box of a name
+    await toFront("ptrs");
+    await page.run(`T.click('#arrows input[value="names"]')`);
+    const names = await page.run(`(() => {
+      const r = document.createRange(), hl = document.getElementById("hl"), box = (e) => e.getBoundingClientRect(), text = [];
+      for (const m of document.querySelectorAll("#tags rect")) { const b = box(m), e = document.caretPositionFromPoint ? null : null, T0 = []; const w = document.createTreeWalker(hl, NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode())) for (let k = 0; k < n.data.length; k++) { r.setStart(n, k); r.setEnd(n, k + 1); const c = r.getBoundingClientRect(), x = (c.left + c.right) / 2, y = (c.top + c.bottom) / 2; if (n.data[k] !== "\\n" && x > b.left && x < b.right && y > b.top && y < b.bottom) T0.push(n.data[k]); } text.push(T0.join("")); }
+      return { boxes: text.sort(), arrows: document.querySelectorAll("#tags g").length, tags: [...document.querySelectorAll("#tags .ptag")].map((x) => x.textContent) };
+    })()`);
+    assert.deepEqual(names, { boxes: ["head", "list", "malloc", "mid", "p", "t"], arrows: 4, tags: ["none → NULL"] });
+    await page.shot(`${shots}pointers-4-names.png`);
+    await page.run(`T.click('#arrows input[value="wires"]')`);
+    assert.equal(await page.run(`document.querySelectorAll("#tags .ptag").length`), 7);
+    // the list
+    const rows = () => page.run(`[...document.querySelectorAll("#ptrs-body tr[data-k]")].map((r) => [...r.cells].map((c) => c.textContent).join(" | "))`);
+    assert.deepEqual(await rows(), ["p | 16 B block, main.c line 15 | struct node * | sum()", "head | 16 B block, main.c line 15 | struct node * | sum()", "mid | t[1], main.c line 13 | int * | main()",
+      "none | NULL | int * | main()", "list | 16 B block, main.c line 15 | struct node * | main()", "next | 16 B block, main.c line 17 | struct node * | the 16 B block", "next | NULL | struct node * | the 16 B block"]);
+    await page.shot(`${shots}pointers-1-list.png`);
+    // the picture follows the steps and looking back
+    await page.run(`document.querySelector('#ptr-view input[value="pic"]').click()`);
+    const boxes = () => page.run(`[...document.querySelectorAll(".pbox")].map((b) => b.querySelector("b").textContent + ": " + [...b.querySelectorAll(".pv")].map((v) => v.firstChild.textContent + (v.querySelector("u") ? " ->" : "=" + v.querySelector("em").textContent)).join(", "))`);
+    const PIC = ["sum(): p ->, head ->, total=0", "main(): t={4, 8, 15}, mid ->, none=NULL, list ->", "16 B, line 15: value=1, next ->", "16 B, line 17: value=2, next=NULL"];
+    assert.deepEqual(await boxes(), PIC);
+    assert.equal(await page.run(`document.querySelectorAll(".pic g").length`), 5);
+    await page.shot(`${shots}pointers-2-picture.png`);
+    await page.run(`T.key("F8")`);
+    await page.wait(`T.hist().at === "stop 2 of 2" && document.querySelector(".pbox")?.textContent.includes("total1")`, 8000);
+    await page.run("T.back()");
+    assert.deepEqual(await boxes(), PIC, "looking back shows that moment");
+    assert.equal(await page.run(`document.querySelectorAll("#tags .ptag").length`), 7);
+    await page.run("T.now()");
+    assert.match((await boxes())[0], /total=1$/);
+    // memory
+    await toFront("mem");
+    await page.wait(`document.querySelectorAll(".memt td[data-k]").length === 256`, 8000);
+    const go = async (t) => { await page.run(`document.getElementById("mem-at").value = ${JSON.stringify(t)}; document.getElementById("mem-form").requestSubmit()`); await page.wait(`document.querySelectorAll('.memt td[data-k][tabindex="0"]').length === 1`, 5000); await new Promise((r) => setTimeout(r, 250)); };
+    await go("&total");
+    const cell = () => page.run(`document.querySelector('.memt td[tabindex="0"]').textContent`);
+    assert.equal(await cell(), "01");
+    assert.match(await page.run(`document.querySelector('.memt td[tabindex="0"]').title`), /^total: int, byte 0$/);
+    assert.ok((await page.run(`document.querySelector('.memt td[tabindex="0"]').closest("tr").textContent`)).includes("total"));
+    // two hex digits change the byte: the watches, and the program, see it
+    const type = async (k) => page.run(`document.querySelector('.memt td[tabindex="0"]').dispatchEvent(new KeyboardEvent("keydown", { key: "${k}", bubbles: true, cancelable: true }))`);
+    await page.run(`document.querySelector('.memt td[tabindex="0"]').focus()`);
+    await type("2"); await type("a");
+    await page.wait(`T.rows(2).includes("total=42")`, 5000);
+    await page.wait(`document.querySelector('.memt td[tabindex="0"]').textContent === "00"`, 5000);      // on to the next byte
+    assert.equal(await page.run(`document.activeElement.dataset.k !== undefined`), true, "the keyboard stays in the table");
+    await page.run(`T.key("F7")`);
+    await state("/^Paused in sum\\(\\), main\\.c line 7/");
+    await page.wait(`T.rows(2).includes("total=44")`, 5000);
+    await page.wait(`document.querySelectorAll(".memt td.chg").length > 0`, 5000);
+    assert.deepEqual(await page.run(`[...document.querySelectorAll(".memt td.chg")].map((c) => c.title.split(":")[0])`), ["total"], "what the step changed is marked");
+    await go("nosuch");
+    await state('/No symbol "nosuch"/');
+    await page.run(`{ const s = document.getElementById("mem-go"); s.value = "heap"; s.dispatchEvent(new Event("change")); }`);
+    await page.wait(`document.querySelector(".memt")?.textContent.includes("16 B block, line 15")`, 5000);
+    await page.run(`{ const s = document.getElementById("mem-go"); s.value = "code"; s.dispatchEvent(new Event("change")); }`);
+    await page.wait(`/holds code/.test(document.getElementById("mem-body").textContent)`, 5000);
+    await page.shot(`${shots}pointers-3-memory.png`);
+    await page.run("T.back()");
+    assert.match(await page.run(`document.getElementById("mem-body").textContent`), /as it is now/);
+    await page.run("T.now()");
+    await page.wait(`document.querySelectorAll(".memt td[data-k]").length === 256`, 5000);
+    // Visualize with everything on ends, and the end clears the code
+    await page.run(`T.key("F8", { shiftKey: true })`);
+    await state("/^Stopped/");
+    await page.run(`T.click("#clear-bp"); T.vis()`);
+    await state("/^Finished/", 60000);
+    assert.deepEqual(await tags(), []);
+    await page.run("T.back()");
+    await page.wait(`document.querySelectorAll("#tags .ptag").length > 0`, 3000);
+    // kept for the next visit; a layout from before these windows gets them
+    await page.run(`new Promise((r) => setTimeout(r, 400))`);
+    await page.run(`(() => { const s = JSON.parse(localStorage.getItem("cc.v1")); const d = s.layout && s.layout.dock; if (d) { s.layout.v = 2; const strip = (n) => { if (Array.isArray(n.data)) n.data.forEach(strip); else if (n.data) { n.data.views = n.data.views.filter((v) => v !== "ptrs" && v !== "mem"); if (!n.data.views.includes(n.data.activeView)) n.data.activeView = n.data.views[0]; } }; strip(d.grid.root); delete d.panels.ptrs; delete d.panels.mem; } for (const st of [localStorage, sessionStorage]) st.setItem("cc.v1", JSON.stringify(s)); window.LAY = !!d; })()`);
+    assert.ok(await page.run("window.LAY"), "there was a saved layout");
+    await page.run("delete window.T; location.reload()").catch(() => {});
+    await page.wait("typeof T === 'undefined' && document.readyState === 'complete'");
+    await page.run(HELPERS);
+    await page.wait(`document.querySelectorAll("#dock .dv-tab").length === 8`, 20000);
+    assert.deepEqual(await page.run(`[document.querySelector("#arrows input:checked").value, document.querySelector('#ptr-view input:checked').value, document.getElementById("track").checked]`), ["wires", "pic", true]);
+    const bad = page.logs.filter((l) => /^(EXCEPTION|error)/.test(l) && !/favicon|cloudflareinsights|Executing inline script violates|\/u\/m\.js/.test(l));
+    assert.deepEqual(bad, []);
+    log("OK");
+    return true;
+  } catch (e) {
+    console.log(`[pointers] FAILED: ${e.message}`);
+    console.log("state:", await page.run("typeof T === 'object' ? T.state() : document.title").catch(() => "?"), page.logs.slice(-8).join("\n"));
+    await page.shot(`${shots}pointers-FAILED.png`).catch(() => {});
+    return false;
+  } finally { await page.close().catch(() => {}); }
+}
+
+// the C++ page: cc.colombus.fun/cpp/
+async function cpp() {
+  const page = await openPage(base + "?engine=lite");
+  const t0 = Date.now(), log = (m) => console.log(`[cpp ${((Date.now() - t0) / 1000).toFixed(1)}s] ${m}`);
+  const state = (re, ms = 60000) => page.wait(`${re}.test(T.state()) && T.state()`, ms);
+  const ready = async () => { await page.wait("typeof T === 'undefined' && document.readyState === 'complete'"); await page.run(HELPERS); await page.wait(`T.chip().startsWith("gcc|")`, 120000); };
+  const of = (re) => served.filter((p) => re.test(p)).length;
+  try {
+    // the C page says once that there is a C++ page
+    await page.wait("document.readyState === 'complete'");
+    await page.run(HELPERS);
+    assert.ok(await page.run(`document.getElementById("newcomer").checkVisibility()`), "a first visit is told");
+    await page.run(`T.click("#newcomer-x")`);
+    await new Promise((r) => setTimeout(r, 400));
+    await page.run("delete window.T; location.reload()").catch(() => {});
+    await page.wait("typeof T === 'undefined' && document.readyState === 'complete'");
+    await page.run(HELPERS);
+    assert.equal(await page.run(`document.getElementById("newcomer").hidden`), true, "once");
+    // Language in Options leads to the other page; each has its own code
+    await page.run(`T.setCode("int c_code;\\n")`);
+    await page.run(`T.click("#opts-btn"); document.getElementById("lang").value = "cpp"; delete window.T; document.querySelector('#opts button[value="save"]').click()`).catch(() => {});
+    await page.wait(`location.pathname === "/cpp/"`, 10000);
+    await ready();
+    log("ready: " + (await page.run("T.chip()")) + (server ? `, ${of(/^\/img\/cpp-/)} requests for the C++ image` : ""));
+    assert.deepEqual(await page.run(`[document.title.slice(0, 19), document.querySelector("h1").firstChild.data.trim(), document.querySelector(".tab .nm").textContent, document.getElementById("newcomer").hidden]`), ["c++: a C++ compiler", "c++", "main.cpp", true]);
+    await page.size(1366, 768);
+    assert.equal(await page.run(`document.querySelector(".bar").offsetHeight`), 60, "the top bar is one row on a laptop");
+    const t = Date.now();
+    await page.run(`T.key("F9")`);
+    await state("/^Finished/");
+    assert.match(await page.run("T.out()"), /^Hello, world!\n1 squared is 1\n[\s\S]*5 squared is 25\n/);
+    log(`the first Build and Run took ${Date.now() - t} ms`);
+    await page.shot(`${shots}cpp-1-run.png`);
+    // a class, a vector and a string in the debugger
+    const code = `#include <iostream>
+#include <string>
+#include <vector>
+
+class Counter
+{
+public:
+    void add(int n) { total += n; }
+    int total = 0;
+};
+
+int main()
+{
+    std::vector<int> v = {3, 1, 2};
+    std::string name = "sum";
+    Counter c;
+    for (int x : v)
+        c.add(x);
+    int *p = new int(c.total);
+    std::cout << name << " " << *p << std::endl;
+    delete p;
+    return 0;
+}
+`;
+    await page.run(`T.setCode(${JSON.stringify(code)}); T.bp(17); T.key("F8")`);
+    await state("/^Paused in main\\(\\), main\\.cpp line 17/");
+    await page.wait(`T.rows(2).length > 3`, 8000);
+    const rows = await page.run("T.rows(2)");
+    assert.ok(rows.includes('name="sum"') && rows.includes("[0]=3") && rows.includes("[2]=2") && rows.includes("total=0"), rows.join(" "));
+    assert.ok(!rows.some((r) => /^(public|private|_vptr)/.test(r)), rows.join(" "));
+    await page.run(`T.click("#clear-bp"); T.bp(18); T.key("F8", { shiftKey: true })`);
+    await state("/^Stopped/");
+    // arrows know new
+    await page.run(`T.click("#clear-bp"); T.bp(20); T.click('#arrows input[value="wires"]'); T.key("F8")`);
+    await state("/^Paused in main\\(\\), main\\.cpp line 20/");
+    await page.wait(`[...document.querySelectorAll("#tags .ptag")].some((b) => b.textContent === "4 B block ◂ p")`, 8000);
+    await page.shot(`${shots}cpp-2-debug.png`);
+    await page.run(`T.key("F8")`);
+    await state("/^Finished/");
+    assert.match(await page.run("T.out()"), /sum 6\n/);
+    // Visualize stays in the program's own lines
+    await page.run(`T.click("#clear-bp"); T.click('#arrows input[value=""]'); T.vis()`);
+    await state("/^Finished/", 120000);
+    const n = await page.run(`T.hist().at && document.getElementById("h-pos").max`);
+    assert.ok(n > 10 && n < 60, `${n} steps`);
+    // an error inside a template points to the program's line; the editor knows C++ words and files
+    await page.run(`T.setCode("#include <algorithm>\\n#include <list>\\nint main()\\n{\\n    std::list<int> l;\\n    std::sort(l.begin(), l.end());\\n}\\n"); T.key("F9", { ctrlKey: true })`);
+    await state("/^Build failed.* in main\\.cpp, line 6/");
+    await page.run(`T.setCode("class A{public:int x;};\\nint main(){auto a=A();return a.x;}\\n"); T.click("#format-btn")`);
+    await state("/^main\\.cpp formatted/");
+    assert.equal(await page.run(`document.getElementById("src").value`), "class A\n{\npublic:\n    int x;\n};\nint main()\n{\n    auto a = A();\n    return a.x;\n}\n");
+    assert.deepEqual(await page.run(`["class", "public", "auto"].map((w) => [...document.querySelectorAll("#hl i")].some((i) => i.textContent === w))`), [true, true, true]);
+    assert.equal(await page.run(`document.getElementById("hl").textContent === document.getElementById("src").value + "\\n"`), true);
+    await page.run(`T.click("#add")`);
+    assert.equal(await page.run(`document.querySelector(".rn").value`), "file1.cpp");
+    await page.run(`document.querySelector(".rn").blur()`);
+    // the next visit downloads nothing again
+    await page.run(`new Promise((r) => setTimeout(r, 400))`);
+    const before = [of(/^\/img\//), img.bytes];
+    await page.run("delete window.T; location.reload()").catch(() => {});
+    await ready();
+    await page.run(`T.example("shapes")`);
+    await page.wait(`document.getElementById("ask").open`);
+    await page.run(`T.click("#ask-yes")`);
+    await page.wait(`document.querySelectorAll(".tab .nm").length === 3`);
+    await page.run(`T.key("F9")`);
+    await state("/^Finished/");
+    assert.match(await page.run("T.out()"), /Together: 10\.1416/);
+    if (server) log(`second visit: ${of(/^\/img\//) - before[0]} more image requests`);
+    // the C page still has its code
+    await page.send("Page.navigate", { url: base + "?engine=lite" });
+    await page.wait(`location.pathname === "/" && document.getElementById("src")?.value === "int c_code;\\n"`, 20000);
+    const bad = page.logs.filter((l) => /^(EXCEPTION|error)/.test(l) && !/favicon|cloudflareinsights|Executing inline script violates|\/u\/m\.js/.test(l));
+    assert.deepEqual(bad, []);
+    log("OK");
+    return true;
+  } catch (e) {
+    console.log(`[cpp] FAILED: ${e.message}`);
+    console.log("state:", await page.run("typeof T === 'object' ? T.state() + ' | ' + T.chip() : document.title").catch(() => "?"), page.logs.slice(-8).join("\n"));
+    await page.shot(`${shots}cpp-FAILED.png`).catch(() => {});
+    return false;
+  } finally { await page.close().catch(() => {}); }
+}
+
+// a phone: one screen without page scrolling, the panel that matters, the signs above the keyboard, sideways. What a real phone's own
+// keyboard and browser bars do cannot be tested here
+async function phone() {
+  const page = await openPage(base);
+  const log = (m) => console.log(`[phone] ${m}`);
+  const state = (re, ms = 60000) => page.wait(`${re}.test(T.state()) && T.state()`, ms);
+  const shown = (sel) => page.run(`[...document.querySelectorAll(${JSON.stringify(sel)})].filter((e) => e.checkVisibility()).map((e) => e.dataset.act || e.id || e.textContent.trim())`);
+  const keys = () => shown(".key");
+  const tab = () => page.run(`document.querySelector('.btabs [aria-selected="true"]').id`);
+  // nothing beyond the screen, all parts on it, no field that makes iOS zoom, nothing too small for a thumb
+  const fits = async (when) => assert.deepEqual(await page.run(`(() => {
+    const bad = [], W = innerWidth, H = innerHeight, of = (id) => document.getElementById(id).getBoundingClientRect();
+    if (document.documentElement.scrollWidth > W || document.documentElement.scrollHeight > H || scrollY) bad.push("the page scrolls: " + document.documentElement.scrollWidth + "x" + document.documentElement.scrollHeight + " in " + W + "x" + H);
+    for (const e of document.querySelectorAll(".bar, .editor-pane, .bottom")) { const r = e.getBoundingClientRect(); if (r.height && (r.left < 0 || r.right > W + 1 || r.bottom > H + 1 || r.top < 0)) bad.push(e.className + " is not on the screen"); }
+    if (document.getElementById("ed").clientHeight < 100) bad.push("only " + document.getElementById("ed").clientHeight + " px of code");
+    for (const e of document.querySelectorAll(".keys .key, .btabs button, .tools > *, #watch-in, #in, #help-btn")) if (e.checkVisibility() && e.type !== "file") { const r = e.getBoundingClientRect(); if (r.height < 28) bad.push((e.id || e.textContent) + " is " + r.height + " high"); }
+    for (const e of document.querySelectorAll("input:not([type=checkbox], [type=radio], [type=range], [type=file]), textarea, select")) if (e.checkVisibility() && parseFloat(getComputedStyle(e).fontSize) < 16) bad.push(e.id + " has " + getComputedStyle(e).fontSize);
+    const kr = [...document.querySelectorAll(".keys .key")].filter((k) => k.checkVisibility()).map((k) => k.getBoundingClientRect()); if (new Set(kr.map((r) => r.top)).size > 1) bad.push("the keys take several rows"); if (kr.some((r) => r.right > W + 1)) bad.push("a key is off the screen");
+    return bad; })()`), [], when);
+  const reload = async () => { await page.run("delete window.T; location.reload()").catch(() => {}); await page.wait("typeof T === 'undefined' && document.readyState === 'complete'"); await page.run(HELPERS); await page.wait(`T.chip().startsWith("gcc|")`, 90000); };
+  try {
+    await page.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+    await page.size(390, 844, true);
+    await page.wait("document.readyState === 'complete'");
+    await page.run(HELPERS);
+    await reload();
+    for (const [w, h] of [[320, 568], [360, 640], [390, 844], [768, 1024], [820, 1180]]) { await page.size(w, h, true); await new Promise((r) => setTimeout(r, 250)); await fits(`${w}x${h}`); }
+    await page.size(390, 844, true);
+    assert.deepEqual(await keys(), ["build", "run", "visual", "debug"]);
+    await page.run(`T.key("F9")`);
+    await state("/^Finished/");
+    assert.equal(await tab(), "tab-console");
+    // stepping: the variables come up by themselves, next to the code; a tab somebody picks stays
+    await page.run(`T.bp(14); T.key("F8")`);
+    await state("/^Paused in main\\(\\), main\\.c line 14/");
+    await page.wait(`document.querySelector('.btabs [aria-selected="true"]').id === "tab-side" && T.rows(2).includes("i=1")`, 5000);
+    assert.deepEqual(await keys(), ["debug", "next", "step", "out", "stop"]);
+    assert.equal(await page.run(`document.querySelector('.key[data-act="debug"] span').innerText.trim()`), "Continue");
+    await fits("paused");
+    await page.shot(`${shots}phone-1-paused.png`);
+    const lineShown = () => page.run(`(() => { const m = document.getElementById("mark").getBoundingClientRect(), e = document.getElementById("ed").getBoundingClientRect(); return m.top >= e.top && m.bottom <= e.bottom; })()`);
+    assert.ok(await lineShown(), "the line that runs next is in view");
+    await page.run(`T.click("#tab-console"); T.key("F7")`);
+    await page.wait(`!/line 14/.test(T.state()) && /^Paused/.test(T.state())`, 8000);
+    assert.equal(await tab(), "tab-console", "picked by hand: it stays");
+    for (const id of ["tab-res", "tab-ptrs", "tab-mem", "tab-build", "tab-side"]) { await page.run(`T.click("#${id}")`); await new Promise((r) => setTimeout(r, 400)); await fits(id); assert.deepEqual(await shown(".bottom > [role=tabpanel], .bottom > .side"), [await page.run(`document.getElementById("${id}").getAttribute("aria-controls")`)]); }
+    await page.run(`T.key("F8", { shiftKey: true })`);
+    await state("/^Stopped/");
+    // the next run starts with the console and brings the variables again; a program that asks shows the console with its Input line
+    await page.run(`T.click("#clear-bp"); T.setCode(${JSON.stringify('#include <stdio.h>\nint main(void)\n{\n    int x = 0;\n    scanf("%d", &x);\n    printf("<%d>", x);\n    return 0;\n}\n')}); T.bp(5); T.key("F8")`);
+    await state("/^Paused in main\\(\\), main\\.c line 5/");
+    await page.wait(`document.querySelector('.btabs [aria-selected="true"]').id === "tab-side"`, 3000);
+    await page.run(`T.key("F7")`);
+    await page.wait(`document.querySelector('.btabs [aria-selected="true"]').id === "tab-console" && !document.getElementById("in").disabled`, 5000);
+    await page.run(`T.type("7")`);
+    await state("/^Paused in main\\(\\), main\\.c line 6/");
+    await page.wait(`document.querySelector('.btabs [aria-selected="true"]').id === "tab-side"`, 3000);
+    await page.run(`T.key("F8")`);
+    await state("/^Finished/");
+    // the grip between code and panel
+    const h0 = await page.run(`document.querySelector(".bottom").offsetHeight`);
+    const [gx, gy] = await page.run(`(() => { const r = document.getElementById("split").getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+    for (const [type, y] of [["touchStart", gy], ["touchMove", gy - 60], ["touchMove", gy - 100]]) await page.send("Input.dispatchTouchEvent", { type, touchPoints: [{ x: gx, y }] });
+    await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    assert.ok(Math.abs((await page.run(`document.querySelector(".bottom").offsetHeight`)) - h0 - 100) < 4, "dragging the grip makes the panel higher");
+    // the keyboard is up for the code: it has the room, and the signs are there. (Headless Chrome has no keyboard: the screen gets shorter instead)
+    await page.run(`document.getElementById("src").focus(); document.getElementById("src").setSelectionRange(0, 0)`);
+    await page.size(390, 500, true);
+    await page.wait(`document.body.classList.contains("typing")`, 3000);
+    assert.deepEqual(await shown(".bottom, .split, .syms"), ["syms"]);
+    await page.run(`[...document.querySelectorAll("#syms button")].find((b) => b.textContent === "{").click(); [...document.querySelectorAll("#syms button")].find((b) => b.textContent === "←").click(); document.querySelector("#syms button").click()`);
+    assert.equal(await page.run(`document.getElementById("src").value.slice(0, 6)`), "    {#");
+    await page.run(`document.execCommand("undo"); document.execCommand("undo")`);
+    assert.equal(await page.run(`document.getElementById("src").value.slice(0, 2)`), "#i", "what they type can be undone");
+    await page.shot(`${shots}phone-2-typing.png`);
+    await page.run(`document.getElementById("src").blur()`);
+    await page.wait(`!document.body.classList.contains("typing")`, 3000);
+    await page.size(390, 844, true);
+    // sideways: code and panel next to each other, in one screen; no Dockview for a thumb
+    await page.size(844, 390, true);
+    await page.wait(`!document.body.classList.contains("docked") && innerWidth === 844`, 3000);
+    await page.run(`T.key("F8")`);
+    await state("/^Paused in main\\(\\), main\\.c line 5/");
+    await new Promise((r) => setTimeout(r, 400));
+    await fits("sideways");
+    assert.ok(await page.run(`document.querySelector(".bottom").getBoundingClientRect().left > document.getElementById("ed").getBoundingClientRect().right - 2`));
+    await page.shot(`${shots}phone-3-sideways.png`);
+    await page.run(`T.key("F8", { shiftKey: true })`);
+    // dialogs fit, and a tablet or computer gets the windows
+    await page.size(360, 640, true);
+    for (const id of ["help", "opts"]) { await page.run(`T.click("#${id}-btn")`); assert.deepEqual(await page.run(`(() => { const r = document.getElementById("${id}").getBoundingClientRect(); return [r.left >= 0, r.right <= innerWidth, r.top >= 0, r.bottom <= innerHeight]; })()`), [true, true, true, true], id); await page.run(`document.getElementById("${id}").close()`); }
+    await page.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    await page.size(1366, 768);
+    await page.wait(`document.body.classList.contains("docked")`, 5000);
+    const bad = page.logs.filter((l) => /^(EXCEPTION|error)/.test(l) && !/favicon|cloudflareinsights|Executing inline script violates|\/u\/m\.js/.test(l));
+    assert.deepEqual(bad, []);
+    log("OK");
+    return true;
+  } catch (e) {
+    console.log(`[phone] FAILED: ${e.message}`);
+    console.log("state:", await page.run("typeof T === 'object' ? T.state() + ' | ' + innerWidth + 'x' + innerHeight : document.title").catch(() => "?"), page.logs.slice(-6).join("\n"));
+    await page.shot(`${shots}phone-FAILED.png`).catch(() => {});
+    return false;
+  } finally { await page.close().catch(() => {}); }
 }
 
 // the list of suggestions: typed with real keys, in the gcc engine and in Lite
@@ -1455,6 +1935,9 @@ if (which === "complete" || which === "all") {
 }
 if (which === "windows" || which === "all") ok = (await windows()) && ok;
 if (which === "resources" || which === "all") ok = (await resources()) && ok;
+if (which === "pointers" || which === "all") ok = (await pointing()) && ok;
+if (which === "phone" || which === "all") ok = (await phone()) && ok;
+if (which === "cpp" || which === "all") ok = (await cpp()) && ok;
 if (which === "history" || which === "all") {
   ok = (await history("history-gcc", "", "gcc")) && ok;
   ok = (await history("history-lite", "?engine=lite", "lite")) && ok;

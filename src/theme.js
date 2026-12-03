@@ -1,6 +1,10 @@
-// Light or dark: what the system says, until the visitor picks the other one (kept as cc.theme).
-// A plain script in <head>, so the page is never drawn in the wrong colours first.
+// Light or dark: what the system says, until the visitor picks the other one (kept as cc.theme). And whether the screen
+// is a phone's: narrow, or low and touched (app.js has the same condition).
+// A plain script in <head>, so the page is never drawn in the wrong colours or layout first.
 (() => {
+  const phone = matchMedia("(max-width: 820px), (max-height: 480px) and (pointer: coarse)"), mark = () => document.documentElement.classList.toggle("phone", phone.matches);
+  mark();
+  phone.addEventListener("change", mark);
   const KEY = "cc.theme", system = matchMedia("(prefers-color-scheme: dark)");
   const name = (dark) => (dark ? "dark" : "light");
   let picked = null;

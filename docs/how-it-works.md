@@ -16,6 +16,8 @@ protocols, file formats and byte layouts.
 - **The page is the part around them.** The editor, the breakpoints, the Watches and Call stack panels and the
   Console are JavaScript written for this site. They turn each button into commands for gcc and gdb, and turn the
   answers into what you see.
+- **C++ has a page of its own**, [cc.colombus.fun/cpp](https://cc.colombus.fun/cpp/): the same page with `g++`, its own
+  code and its own examples.
 - **There is a fallback.** A browser that cannot run the kernel gets a small C interpreter written in JavaScript
   instead. It handles school-size programs and steps through them the way GDB does.
 
@@ -137,11 +139,36 @@ Each stepping button is one GDB command:
 | Step into (Shift+F7) | `-exec-step` | Run one line, going into a function it calls |
 | Step out (Ctrl+F7) | `-exec-finish` | Finish the current function, and report what it returned |
 | Pause | `-exec-interrupt` | Stop a running program where it is |
-| Stop (Shift+F8) | `-gdb-exit` | End the session |
+| Stop (Shift+F8) | `kill` | End the program. GDB itself stays, so the next Debug starts in a third of a second |
 
 Because this is GDB, its habits are the real ones. A breakpoint on a `for` line stops once, not on every pass. A
 variable that was never set shows whatever was in memory. Step into does not enter `printf`, because the C library
 has no source lines to show.
+
+### Looking back, and Visualize
+
+Every stop is kept as it was on screen: the line, the call stack, the variables, what the console showed. After a few
+steps a bar under the buttons goes back to earlier stops and forward again. Nothing runs while you look back; Back to
+now returns to the program as it is.
+
+Visualize does the stepping for you. It sends GDB one Step into after the other, without stopping for you, and keeps
+every stop, up to 1,000. Then you walk through the whole run with the bar. What you see is what GDB said at each line,
+not an animation of it.
+
+### Pointers and Memory
+
+Two windows next to Resources, for a paused program:
+
+- **Pointers** lists every pointer GDB can see, in every function up to `main`, also inside structs and blocks, and
+  says in words what it points to: a variable, one part of an array, a block from `malloc` with its line, freed memory, the
+  characters of a string, a function, NULL, nothing. A click goes there. **Arrows in the code** draws the same at the
+  lines, either as wires beside the code or from name to name across it. **Picture** draws the functions and the
+  blocks as boxes, so a list looks like a list and a tree like a tree. All of it follows looking back.
+- **Memory** shows the bytes: type a variable, an expression or an address. Bytes of variables and blocks are marked and
+  named, what the last step changed is red. Two hex digits change a byte, in the real program, through GDB.
+
+One thing no tool can know: when a freed block's place is given out again by the next `malloc`, a pointer that still
+holds the old address points to the new block, and that is what Pointers says.
 
 While the program is running or paused the editor is locked. The program GDB is stepping was built from that text,
 and editing it would make the arrow point at the wrong lines.
@@ -163,7 +190,22 @@ Two things make it start fast:
 Whatever the Linux writes (your source files, the compiled program) stays in memory. Reloading the page gives a
 fresh Linux. Your code is not lost, because the page keeps it, not the Linux.
 
-## 6. The second visit, and no internet
+## 6. C++
+
+The C++ page is the same page with another disk added to the Linux: `g++` and the C++ library, 25 MB, of which a first
+Build reads 19. A visitor of the C page downloads none of it. `.cpp` files are compiled by `g++`, `.c` files by `gcc`, and
+the result is linked by `g++`.
+
+**Headers are the slow part of C++.** `#include <iostream>` alone makes the compiler read 33,000 lines, which takes 5
+seconds here. GCC has an answer for that, precompiled headers: the result of reading them, kept in a file. The disk
+brings `<iostream>` and `<string>` that way, so a program with those builds in a second. For other headers the first
+Build takes a little longer, and the Linux then prepares that program's own set in the background. A file that did not
+change, and whose headers did not change, is not compiled again at all.
+
+**In the debugger** a `std::vector` shows its elements and a `std::string` its text: GCC ships small scripts for GDB that
+know the library's types, and this page turns them on. Step into stays out of the library's headers.
+
+## 7. The second visit, and no internet
 
 Browsers do not keep partial downloads of a big file by themselves. The service worker does it for them: it cuts
 what arrives into pieces of 256 KB, stores them, and answers later requests from the stored pieces. It also keeps
@@ -173,7 +215,7 @@ So after one visit the site works without a network for everything you used befo
 everything for offline use", that fetches the rest of the image (80 MB in all) and the formatter, so that every header and
 tool works offline too.
 
-## 7. When the real compiler cannot run
+## 8. When the real compiler cannot run
 
 If the browser lacks JSPI, or the kernel fails to start, the page loads a small C interpreter written in JavaScript
 for the first version of this site. It reads the C code itself and runs it line by line. It knows what school
@@ -237,11 +279,12 @@ goes to an outside company. The page loads nothing from other sites.
 | [`src/mi.js`](../src/mi.js) | Reader for GDB's machine interface |
 | [`src/term.js`](../src/term.js) | Terminal bytes to console text |
 | [`src/vm.js`](../src/vm.js) | Boots the kernel and puts the gcc engine on it |
+| [`src/look.js`](../src/look.js), [`src/pointers.js`](../src/pointers.js), [`src/gdb-look.js`](../src/gdb-look.js) | The Pointers and Memory windows; what a pointer points to, in words; the part that runs inside GDB |
 | [`src/heap.js`](../src/heap.js) | What the notes about `malloc` and `free` mean: blocks, memory per line, blocks no pointer reaches |
 | [`src/dock.js`](../src/dock.js) | On a wide screen, the windows you can drag, stack, split, float and resize ([Dockview](https://github.com/dockview/dockview)) |
 | [`src/engine-lite.js`](../src/engine-lite.js), [`vendor/cc-lite.js`](../vendor/cc-lite.js) | The fallback interpreter and its adapter |
 | [`src/sw.js`](../src/sw.js) | The service worker |
-| [`image/build.mjs`](../image/build.mjs) | Builds the disk image |
+| [`image/build.mjs`](../image/build.mjs), [`image/cpp.mjs`](../image/cpp.mjs) | Build the disk image, and the extra one of the C++ page |
 | [`build.mjs`](../build.mjs) | Builds the site |
 | [`tests/`](../tests) | The tests described above |
 

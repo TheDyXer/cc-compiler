@@ -7,7 +7,8 @@
 const VERSION = "v1";
 const SHELL = `cc-shell-${VERSION}`, CHUNKS = `cc-image-${VERSION}`;
 const CHUNK = 262144;
-const IMAGE = /^\/img\/cc-[0-9a-f]+\.bin$/;
+const IMAGE = /^\/img\/(cc|cpp)-[0-9a-f]+\.bin$/;      // the base image, and the C++ page's extra one
+const kind = (path) => IMAGE.exec(path)?.[1];
 const FIXED = /^\/(b\/[0-9a-f]+\/|vendor\/unkernel-[^/]+\/)/;      // the version is in the path: what is stored never goes stale
 
 self.addEventListener("install", () => self.skipWaiting());
@@ -25,7 +26,7 @@ async function stored(path) {
     for (const req of await cache.keys()) {
       const u = new URL(req.url);
       // chunks of an image that is no longer the site's are of no use to anyone
-      if (u.pathname !== path) await cache.delete(req); else set.add(+u.searchParams.get("chunk"));
+      if (u.pathname !== path) { if (kind(u.pathname) === kind(path)) await cache.delete(req); } else set.add(+u.searchParams.get("chunk"));
     }
     have.set(path, set);
   }
@@ -124,7 +125,7 @@ self.addEventListener("fetch", (event) => {
   const request = event.request, url = new URL(request.url);
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
   const handler = IMAGE.test(url.pathname) ? image(request, url) : FIXED.test(url.pathname) ? fixed(request)
-    : request.mode === "navigate" || /^\/(icon\.svg|licenses\.html|version\.json)?$/.test(url.pathname) ? fresh(request) : null;
+    : request.mode === "navigate" || /^\/(icon\.svg|licenses\.html|popout\.html|version\.json)?$/.test(url.pathname) ? fresh(request) : null;
   if (handler) event.respondWith(handler.catch(() => fetch(request)));
 });
 

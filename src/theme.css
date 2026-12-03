@@ -9,6 +9,8 @@
   --on-pc: #5C4500; --on-crash: #8E1526; --on-frame: #173B91; --on-go: #0B5A37; --notice-ink: #4A3900; --notice-rule: #E5D48A; --notice-edge: #D8C46A;
   --c-note: #7F8D9B; --c-str: #0E7448; --c-num: #A12A8B; --value: #1F3F96; --hint: #757575;
   --con-bg: #0F151C; --con-bar: #17202A; --con-ink: #DCE3EA; --con-rule: #232E3A;
+  /* what pointers point to, one colour each */
+  --p1: #0B6E99; --p2: #8A3FB0; --p3: #8F5400; --p4: #1B7A3D; --p5: #B02A6B; --p6: #4A56C8;
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
@@ -19,4 +21,5 @@
   --on-pc: #FFDF7E; --on-crash: #FFB3BB; --on-frame: #BCD0FF; --on-go: #8FE3BC; --notice-ink: #FFE9A8; --notice-rule: #5E5120; --notice-edge: #7A6A2C;
   --c-note: #94A2B1; --c-str: #6FCF9F; --c-num: #E58AD3; --value: #A9C1FF; --hint: #8494A5;
   --con-bg: #0B1016; --con-bar: #10171F; --con-rule: #1F2935;
+  --p1: #5CC4EE; --p2: #D29BF2; --p3: #F0B45A; --p4: #6FD08F; --p5: #FF8FC0; --p6: #A4AEFF;
 }

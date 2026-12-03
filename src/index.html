@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>cc: a C compiler and debugger in your browser</title>
 <meta name="description" content="Write, run and step through C programs in the browser. The real GCC and GDB run inside this tab: nothing to install, and your code never leaves your computer.">
 <link rel="canonical" href="https://cc.colombus.fun/">
@@ -11,7 +11,7 @@
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://cc.colombus.fun/">
 <meta name="theme-color" content="#FFFFFF">
-<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="theme.css">
 <link rel="stylesheet" href="style.css">
 <script src="theme.js"></script>
@@ -26,12 +26,12 @@
     <button class="key" data-act="run" title="Build, then run without stopping at breakpoints"><span>Run</span><kbd>F9</kbd></button>
     <button class="key" data-act="visual" title="Run the program one line at a time and keep every step, then go back and forth with the bar"><span>Visualize</span><kbd>&nbsp;</kbd></button>
     <i class="gap"></i>
-    <button class="key go" data-act="debug" title="Start the debugger, or continue to the next breakpoint"><span>Debug / Continue</span><kbd>F8</kbd></button>
+    <button class="key go" data-act="debug" title="Start the debugger, or continue to the next breakpoint"><span><i class="first">Debug</i><i class="both"> / </i><i class="then">Continue</i></span><kbd>F8</kbd></button>
     <button class="key move" data-act="next" title="Run one line; a function call counts as one line"><span>Next line</span><kbd>F7</kbd></button>
     <button class="key move" data-act="step" title="Run one line, going inside a function that is called"><span>Step into</span><kbd>Shift+F7</kbd></button>
-    <button class="key move" data-act="out" title="Run until the current function returns"><span>Step out</span><kbd>Ctrl+F7</kbd></button>
-    <button class="key" data-act="pause" title="Stop a running program where it is, to look at it"><span>Pause</span><kbd>Ctrl+C</kbd></button>
-    <button class="key stop" data-act="stop" title="End the program"><span>Stop</span><kbd>Shift+F8</kbd></button>
+    <button class="key move" data-act="out" disabled title="Run until the current function returns"><span>Step out</span><kbd>Ctrl+F7</kbd></button>
+    <button class="key" data-act="pause" disabled title="Stop a running program where it is, to look at it"><span>Pause</span><kbd>Ctrl+C</kbd></button>
+    <button class="key stop" data-act="stop" disabled title="End the program"><span>Stop</span><kbd>Shift+F8</kbd></button>
   </div>
   <p class="state" id="state" role="status" aria-live="polite" data-kind="idle">Ready. Press Run (F9), or click a line number and press Debug (F8)</p>
   <button class="chip" id="engine" data-kind="boot" title="What compiles and runs your code. Click for details.">Starting…</button>
@@ -66,9 +66,10 @@
         <button class="text" id="format-btn" title="Tidy the spacing of the open file (Shift+Alt+F)">Format</button>
         <button class="text" id="opts-btn" title="Font, format style, gcc options">Options</button>
         <button class="text" id="wins-btn" title="Show or hide windows, or put them back where they were" hidden>Windows</button>
-        <input type="file" id="open-in" accept=".c,.h,.txt" multiple hidden>
+        <input type="file" id="open-in" accept=".c,.h,.txt,.cpp,.cc,.cxx,.hpp" multiple hidden>
       </div>
     </div>
+    <p class="lock newcomer" id="newcomer" hidden>Writing C++? <a href="/cpp/">This site has a C++ page</a> <button type="button" id="newcomer-x" aria-label="Close this hint">×</button></p>
     <p class="lock" id="lock">Press Stop to edit the code</p>
     <div class="ed" id="ed">
       <div class="ed-in">
@@ -82,12 +83,14 @@
           <pre class="hl" id="hl" aria-hidden="true"></pre>
           <div class="memo" id="memo" aria-hidden="true"></div>
           <textarea id="src" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" aria-label="Code of the open file" aria-autocomplete="list" aria-haspopup="listbox" aria-controls="sug"></textarea>
+          <div class="tags" id="tags" aria-hidden="true"></div>
           <div class="sug" id="sug" role="listbox" aria-label="Suggestions" hidden></div>
         </div>
       </div>
     </div>
+    <div class="syms" id="syms" role="toolbar" aria-label="Signs"></div>
   </section>
-  <aside class="side" aria-label="Debugger">
+  <aside class="side" id="side" aria-label="Debugger">
     <section class="panel" id="watch-panel">
       <h2>Watches</h2>
       <!-- this, the call stack's line and the first of the examples: as app.js draws them, so nothing moves on a slow line when it comes -->
@@ -105,9 +108,12 @@
   <div class="split" id="split" role="separator" aria-orientation="horizontal" aria-label="Height of the console" tabindex="0"></div>
   <section class="bottom" aria-label="Output">
     <div class="btabs" role="tablist">
+      <button role="tab" id="tab-side" aria-selected="false" aria-controls="side">Variables</button>
       <button role="tab" id="tab-console" aria-selected="true" aria-controls="console">Console</button>
       <button role="tab" id="tab-build" aria-selected="false" aria-controls="build">Build messages</button>
       <button role="tab" id="tab-res" aria-selected="false" aria-controls="res">Resources</button>
+      <button role="tab" id="tab-ptrs" aria-selected="false" aria-controls="ptrs">Pointers</button>
+      <button role="tab" id="tab-mem" aria-selected="false" aria-controls="mem">Memory</button>
     </div>
     <div class="console" id="console" role="tabpanel" aria-labelledby="tab-console">
       <pre id="out" aria-live="off"></pre>
@@ -120,6 +126,16 @@
     <div class="res" id="res" role="tabpanel" aria-labelledby="tab-res" hidden>
       <div class="seg"><label title="A small note-taker of this site is then linked into your program at each Build, and a step of the debugger takes a little longer"><input type="checkbox" id="track"> Track memory</label><fieldset id="memo-at"><legend>At the code lines</legend><label><input type="radio" name="memo" value=""> Off</label><label><input type="radio" name="memo" value="now"> Now</label><label><input type="radio" name="memo" value="total"> Total</label></fieldset></div>
       <div id="res-body"></div>
+    </div>
+    <div class="res" id="ptrs" role="tabpanel" aria-labelledby="tab-ptrs" hidden>
+      <div class="seg"><fieldset id="arrows" title="Memory is tracked too, from the next Build"><legend>Arrows in the code</legend><label><input type="radio" name="arrows" value=""> Off</label><label title="What each pointer points to at the end of its line, with a wire beside the code"><input type="radio" name="arrows" value="wires"> Wires</label><label title="From the pointer's name to the name of what it points to, across the code"><input type="radio" name="arrows" value="names"> Name to name</label></fieldset><fieldset id="ptr-view"><legend>Show</legend><label><input type="radio" name="ptr-view" value="list"> List</label><label><input type="radio" name="ptr-view" value="pic"> Picture</label></fieldset></div>
+      <div id="ptrs-body"></div>
+    </div>
+    <div class="res" id="mem" role="tabpanel" aria-labelledby="tab-mem" hidden>
+      <div class="seg"><form id="mem-form"><label for="mem-at">Address</label><input id="mem-at" placeholder="x, &amp;x, p + 1 or 0x…" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="text">Go</button></form>
+        <select class="text" id="mem-go" aria-label="Jump to a place in memory"></select>
+        <span><button class="text" id="mem-up" title="256 bytes up">▲ Up</button><button class="text" id="mem-down" title="256 bytes down">▼ Down</button></span></div>
+      <div id="mem-body"></div>
     </div>
   </section>
   <div id="dock"></div>
@@ -140,6 +156,10 @@
   <p>Press New and paste the code, or use Open files. The + adds a file, a double-click on a tab renames it. Every .c file is compiled; a .h file is used where a <code>#include "name.h"</code> names it. Format (Shift+Alt+F) tidies the spacing of the open file and changes nothing else; its style and the font are in Options. While you type, a list suggests names that exist at that place, with their types, as GCC knows them: the arrow keys choose, Enter or Tab takes one, Esc closes the list, Ctrl+Space opens it. Your work is kept in this browser and is never uploaded.</p>
   <h3>Memory</h3>
   <p>Resources, next to Build messages, shows, once you tick Track memory there, what your program got with <code>malloc</code> and gave back with <code>free</code>: per line, now and in total, and every block with what became of it. A block that no pointer reaches any more is marked while you step. A click on a line goes there. While it is ticked, a small note-taker of this site is linked into your program; without it, nothing is. It also lists the values gcc thinks are used before they are set. It needs the real GCC, not the Lite interpreter.</p>
+  <p>Pointers lists every pointer while the program is paused, and what it points to: a variable, a block from <code>malloc</code>, freed memory, nothing. Arrows in the code draws the same at the lines; Picture draws functions and blocks as boxes. Memory shows the bytes themselves: type a variable or an address and press Go; two hex digits change a byte.</p>
+  <h3>C++</h3>
+  <p class="only-c">C++ has a page of its own, with its own code: <a href="/cpp/">cc.colombus.fun/cpp</a>. Language in Options leads there too. It downloads about 20 MB more the first time.</p>
+  <p class="only-cpp">This is the C++ page: .cpp files are compiled by <code>g++</code>, .c files by <code>gcc</code>. The first Build with other headers than <code>&lt;iostream&gt;</code> takes a few seconds, the next ones are quicker: the headers are kept precompiled, and a file that did not change is not compiled again. A vector, a string or a map shows its contents in Watches, and Step into stays out of the library. The <a href="/">C page</a> has its own code.</p>
   <h3>Windows</h3>
   <p>On a wide screen, drag a window by its tab to put it somewhere else, and drag the line between two windows to resize them. Windows, next to Options, brings back a window you closed, or every window to where it started.</p>
   <h3>What runs here</h3>
@@ -150,13 +170,18 @@
   <p>What a visit downloads is kept in this browser, so the next visit starts at once, also offline for what you used before. To have all of it (80 MB, every header and tool), press: <button class="text" id="offline-btn">Keep everything for offline use</button> <span id="offline-say" role="status"></span></p>
   <h3>Lite interpreter</h3>
   <p>A browser without the needed WebAssembly feature (JSPI) gets a small C interpreter instead. It is made for school programs and steps like GDB, but it does not know <span id="limits"></span>.</p>
-  <p class="fine"><a href="how-it-works.html">How this site works</a>, step by step. Its <a href="https://github.com/TheDyXer/cc-compiler" rel="noopener">source code is on GitHub</a>.</p>
-  <p class="fine"><a href="licenses.html">Licenses and source code</a> of the software this page runs.</p>
+  <p class="fine"><a href="/how-it-works.html">How this site works</a>, step by step. Its <a href="https://github.com/TheDyXer/cc-compiler" rel="noopener">source code is on GitHub</a>.</p>
+  <p class="fine"><a href="/licenses.html">Licenses and source code</a> of the software this page runs.</p>
   <form method="dialog"><button class="key">Close</button></form>
 </dialog>
 <dialog id="opts" aria-labelledby="opts-title">
   <h2 id="opts-title">Options</h2>
   <form method="dialog">
+    <label for="lang">Language</label>
+    <select id="lang">
+      <option value="c">C</option>
+      <option value="cpp">C++ (a page of its own, with its own code; about 20 MB more the first time)</option>
+    </select>
     <label for="font">Font of the code</label>
     <select id="font">
       <option value="">Standard (Cascadia Mono, if installed)</option>
@@ -169,11 +194,19 @@
       <option value="llvm">LLVM (2 spaces, 80 columns)</option>
       <option value="google">Google (2 spaces, 80 columns)</option>
     </select>
+    <label class="tick"><input type="checkbox" id="onsave"> Format a source file when Save file is pressed</label>
     <div id="gcc-opts">
+    <label for="cpus">CPU cores of the Linux in this tab</label>
+    <select id="cpus">
+      <option value="1">1 (starts quickest)</option>
+      <option value="2">2</option>
+      <option value="4">4</option>
+    </select>
+    <p class="fine">More cores build a project of several files faster and let the threads of a program run at the same time. The start takes a little longer and needs 100 to 200 MB more memory. A change restarts the compiler.</p>
     <label for="flags">gcc options</label>
     <input id="flags" spellcheck="false" autocomplete="off" autocapitalize="off">
     <p class="fine">These go to <code>gcc</code> with every Build, before the file names. <code>-g -O0</code> are always there, so the debugger can follow the code line by line.</p>
-    <p class="fine">The default makes gcc 15 accept what the gcc of a school PC accepts: <code>-std=gnu17</code> (not C23), <code>-fpermissive</code> (old habits like <code>main()</code> are warnings, not errors), <code>-fsigned-char</code> (<code>char</code> is signed, as on a PC). Try <code>-Wextra</code>, <code>-std=c23</code> or <code>-Werror</code>.</p>
+    <p class="fine only-c">The default makes gcc 15 accept what the gcc of a school PC accepts: <code>-std=gnu17</code> (not C23), <code>-fpermissive</code> (old habits like <code>main()</code> are warnings, not errors), <code>-fsigned-char</code> (<code>char</code> is signed, as on a PC). Try <code>-Wextra</code>, <code>-std=c23</code> or <code>-Werror</code>.</p>
     </div>
     <div class="row-end">
       <button class="text" type="button" id="flags-default">Default gcc options</button>
@@ -184,7 +217,7 @@
 </dialog>
 <dialog id="wins" aria-labelledby="wins-title">
   <h2 id="wins-title">Windows</h2>
-  <p>Drag a window by its tab: onto another window to put them together, or to an edge to split. Hold Shift while dragging, or right-click the tab, to let it float. Drag the line between two windows to resize them.</p>
+  <p>Drag a window by its tab: onto another window to put them together, or to an edge to split. Hold Shift while dragging, or right-click the tab, to let it float. Drag the line between two windows to resize them. The ↗ below puts a window into a browser window of its own, for a second screen; close that and it comes back.</p>
   <p class="fine">With the keyboard: on a window's tab (the Tab key gets there), Shift+arrows make it bigger or smaller, Ctrl+Shift+arrows move it.</p>
   <form method="dialog">
     <fieldset id="wins-list"><legend>Show</legend></fieldset>

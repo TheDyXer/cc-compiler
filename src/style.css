@@ -3,7 +3,6 @@
   --ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
   --lh: 21px; --pad: 8px;   /* ui.js mirrors these two as LINE and TOP */
 }
-:root[data-font="vscode"] { --mono: Consolas, Menlo, Monaco, "Droid Sans Mono", "Courier New", monospace; }
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body { display: flex; flex-direction: column; background: var(--paper); color: var(--ink); font: 13px/1.4 var(--ui); }
@@ -169,23 +168,6 @@ dialog p { margin: 0; }
 dialog code { padding: 0 3px; border-radius: 3px; background: var(--paper); font: 12.5px var(--mono); }
 dialog form { margin-top: 16px; }
 
-/* ---------- small screens: one column ---------- */
-@media (max-width: 820px) {
-  html, body { height: auto; }
-  body { display: block; }
-  #app { display: block; }
-  .editor-pane { height: 64vh; }
-  .side { border-left: 0; border-top: 1px solid var(--rule); }
-  .tree { max-height: 46vh; }
-  #stack-panel { max-height: none; }
-  .split { display: none; }
-  .bottom { height: 38vh; }
-  .key { min-width: 0; padding: 9px 11px; }
-  .key kbd, h1 { display: none; }
-  .state { order: 9; flex-basis: 100%; margin: 0; max-width: none; border-radius: 8px; }
-  .tabbar { flex-wrap: wrap; }
-  .tools { margin-left: 0; flex-wrap: wrap; }
-}
 @media (prefers-reduced-motion: reduce) {
   #pc, .mark { transition: none; }
   .row.chg .v { animation: none; }
@@ -211,10 +193,6 @@ h1 span { margin-left: 6px; color: var(--muted); font: 400 12px/1 var(--ui); let
 .hist[hidden] { display: none; }
 .hist input { flex: 1; max-width: 420px; min-width: 80px; accent-color: var(--yellow); }
 .hist #h-at { min-width: 11ch; color: var(--muted); font-variant-numeric: tabular-nums; }
-@media (max-width: 820px) {
-  .hist { flex-wrap: wrap; gap: 4px 10px; }
-  .hist input { order: 5; flex-basis: 100%; max-width: none; }      /* the slider gets a row of its own, wide enough for a thumb */
-}
 select.text { width: 15ch; padding-right: 4px; appearance: auto; }      /* a fixed width: it must not grow when its list comes */
 .msg { color: inherit; }
 .msg:disabled { cursor: default; }
@@ -227,6 +205,7 @@ select.text { width: 15ch; padding-right: 4px; appearance: auto; }      /* a fix
 dialog a { color: var(--blue); }
 dialog .fine { margin-top: 10px; color: var(--muted); font-size: 12.5px; }
 #opts label { display: block; margin: 12px 0 4px; font: 600 12px/1.2 var(--ui); }
+#opts label.tick { display: flex; align-items: center; gap: 6px; font-weight: 400; }
 #opts select { width: 100%; padding: 7px 6px; border: 1px solid var(--rule); border-radius: 7px; background: var(--sheet); color: inherit; font: inherit; }
 #flags { width: 100%; padding: 7px 9px; border: 1px solid var(--rule); border-radius: 7px; font: 13px/1.4 var(--mono); }
 .row-end { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 14px; }
@@ -235,20 +214,9 @@ body[data-engine="lite"] #gcc-opts, body[data-engine="lite"] #flags-default, bod
 @media (prefers-reduced-motion: reduce) { .chip[data-kind="boot"]::before { animation: none; } }
 /* the top bar stays one row on a laptop: the long name goes first. Nothing in it moves when the texts change: the status
    field has the same width whatever it says and takes three lines in the height of the keys, the engine's name has room for the longest one */
-@media (min-width: 821px) {
-  .state { display: flex; align-items: center; flex: 1 1 190px; max-width: 290px; min-height: 43px; padding: 2px 10px; border-radius: 8px; font: 11.5px/13px var(--mono); }
-  .chip { min-width: 188px; }
-}
+:root:not(.phone) .state { display: flex; align-items: center; flex: 1 1 190px; max-width: 290px; min-height: 43px; padding: 2px 10px; border-radius: 8px; font: 11.5px/13px var(--mono); }
+:root:not(.phone) .chip { min-width: 188px; }
 @media (max-width: 1560px) { h1 span { display: none; } }
-/* phone: mark, engine and Help on the first row, the keys under them, the status line last */
-@media (max-width: 820px) {
-  .chip { order: 2; flex: 1 1 100px; display: block; overflow: hidden; text-overflow: ellipsis; }      /* the same width whatever it says: a longer name would push Source to a row of its own */
-  .chip::before { display: inline-block; margin-right: 7px; }
-  #theme-btn, #help-btn, #src-link { order: 3; }
-  .keys { order: 5; flex-basis: 100%; }
-  .gap { display: none; }
-}
-@media (max-width: 380px) { .chip { padding: 5px 8px; font-size: 10px; } }
 /* from the Lighthouse audit: line numbers readable on the gutter (was 2.8:1), and the + next to the tab list */
 .gut { color: var(--muted); }
 #add { margin-left: -8px; align-self: flex-end; }
@@ -265,8 +233,8 @@ body.docked #stack-panel { max-height: none; }
 body.docked #stack { flex: 1; min-height: 0; border-top: 0; }
 body.docked .tree { border-top: 0; }
 body.docked #console { background: var(--con-bg); }
-#dock .dv-tab[data-tab-panel-id="editor"] .dv-default-tab-action { display: none; }     /* the code window cannot be closed */
-#dock .dockview-theme-light {
+:root .dv-tab[data-tab-panel-id="editor"] .dv-default-tab-action { display: none; }     /* the code window cannot be closed */
+:root .dockview-theme-light {
   --dv-group-view-background-color: var(--sheet);
   --dv-tabs-and-actions-container-background-color: var(--paper);
   --dv-tabs-and-actions-container-height: 30px;
@@ -295,11 +263,13 @@ body.docked #console { background: var(--con-bg); }
   color-scheme: inherit;      /* else the scroll bars stay light in the dark */
   font-family: var(--ui);
 }
-#dock .dv-tab { font-weight: 600; }
-#dock .dv-tab:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+:root .dv-tab { font-weight: 600; }
+:root .dv-tab:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
 #wins fieldset { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 14px 0 0; padding: 8px 12px; border: 1px solid var(--rule); border-radius: 8px; }
 #wins legend { padding: 0 4px; color: var(--muted); font-size: 12px; }
 #wins label { display: flex; align-items: center; gap: 6px; }
+#wins-list span { display: flex; align-items: center; gap: 2px; }
+#wins-list .text { color: var(--blue); }
 
 /* the line-number column: its right edge is a bar that sets its width */
 .gut { width: var(--gutw, 62px); }
@@ -327,3 +297,138 @@ body.docked #res { overflow: auto; }
 /* the numbers at the end of the code lines; the code text stays above them */
 .memo { position: absolute; top: var(--pad); left: 12px; right: 0; pointer-events: none; }
 .memo span { position: absolute; margin-top: 2px; padding: 0 6px; border-radius: 4px; background: var(--wash-frame); color: var(--on-frame); font: 11.5px/17px var(--ui); white-space: nowrap; }
+
+/* ---------- pointers: tags and wires at the code, the list, the picture ---------- */
+.tags { position: absolute; top: var(--pad); left: 12px; pointer-events: none; }
+.tags svg, .pic svg { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.w { fill: none; stroke: var(--c); stroke-width: 1.8; }
+.tip { fill: var(--c); }
+.ptag { --c: var(--muted); position: absolute; height: 18px; margin-top: 1.5px; padding: 0 7px; border: 1px solid var(--c); border-radius: 4px; background: var(--sheet); color: var(--c); font: 12px/16px var(--ui); white-space: nowrap; pointer-events: auto; cursor: default; }
+.ptag[data-f] { cursor: pointer; }
+.ptag.to { background: var(--c); color: var(--sheet); font-weight: 600; }
+.ptag.bad { --c: var(--red); }
+.ptag.calm { border-style: dashed; }
+.dim { opacity: .2; }
+.sw { display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 2px; background: var(--c, var(--edge)); }
+.ptrt tr.bad td:nth-child(2) { color: var(--red); font-weight: 600; }
+.ptrt tr.bad td:last-child { color: inherit; font-weight: 400; }
+#ptrs-body { min-width: 0; }
+.pic { position: relative; }
+.pbox { position: absolute; border: 1px solid var(--edge); border-radius: 6px; background: var(--sheet); overflow: hidden; }
+.pbox b { display: block; height: 22px; margin: 0; padding: 0 9px; background: var(--band); color: var(--band-ink); font: 600 12px/22px var(--ui); white-space: nowrap; }
+.pbox.block b { font-weight: 400; }
+.pv { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 22px; padding: 0 9px; border-top: 1px solid var(--rule-soft); font: 12.5px/21px var(--mono); white-space: nowrap; }
+.pv em { overflow: hidden; text-overflow: ellipsis; color: var(--value); font-style: normal; }
+.pv.bad em { color: var(--red); }
+.pv u { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--c); }
+
+/* ---------- memory ---------- */
+#mem-form { display: flex; align-items: center; gap: 6px; margin: 0; }
+#mem-form label { color: var(--muted); font-size: 12px; }
+#mem-at { width: 24ch; padding: 3px 7px; border: 1px solid var(--rule); border-radius: 6px; font: 12.5px/1.4 var(--mono); }
+.memt { border-collapse: collapse; margin: 0 12px 12px; font: 12.5px/1.5 var(--mono); }
+.memt th { padding: 1px 5px; color: var(--muted); font-weight: 400; text-align: left; }
+.memt thead th { font: 600 11px/1.6 var(--ui); }
+.memt td { padding: 1px 4px; border: 1px solid transparent; white-space: pre; }
+.memt td[data-k] { cursor: text; }
+.memt td[data-k]:focus { outline: 2px solid var(--blue); outline-offset: -1px; }
+.memt td.v { background: var(--wash-frame); color: var(--on-frame); }
+.memt td.b { background: var(--wash-go); color: var(--on-go); }
+.memt td.st { border-left-color: var(--ink); }
+.memt td.chg { background: var(--wash-crash); color: var(--on-crash); font-weight: 700; }
+.memt .asc { padding-left: 12px; color: var(--muted); }
+.memt .nm { padding-left: 12px; font-family: var(--ui); }
+.btabs { overflow-x: auto; }
+.btabs button { white-space: nowrap; }
+
+/* ---------- the C page and the C++ page ---------- */
+:root[data-lang="cpp"] .only-c, :root:not([data-lang="cpp"]) .only-cpp { display: none; }
+.lock.newcomer { display: block; left: 74px; right: auto; padding: 6px 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--wash-frame); color: var(--on-frame); font: 12.5px/1.3 var(--ui); pointer-events: auto; }
+.newcomer a { color: inherit; font-weight: 600; }
+.newcomer button { margin-left: 6px; padding: 0 5px; border: 0; background: none; color: inherit; cursor: pointer; }
+
+/* ---------- phones: a narrow screen, or a low one that is touched. theme.js says so (class phone on <html>) before anything is
+   drawn; a window of its own in the browser may be as narrow, and is none ---------- */
+#tab-side, .syms { display: none; }
+.key i { font-style: normal; }
+/* one screen: code above, one of the panels below, nothing scrolls but what is in them. --vh: what the keyboard leaves (app.js) */
+html.phone, .phone body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+.phone body:not(.outside) { height: var(--vh, 100dvh); padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.phone .bar { flex: none; flex-wrap: wrap; gap: 6px 8px; padding: 6px 8px; }
+.phone h1, .phone #src-link, .phone .gap, .phone .key kbd, .phone #wins-btn { display: none; }
+.phone .state { order: 1; display: flex; align-items: center; flex: 1 1 0; min-width: 0; max-width: none; height: 40px; margin: 0; padding: 0 8px; overflow: hidden; border-radius: 8px; font: 11.5px/12.5px var(--ui); }
+.phone .chip { order: 2; flex: none; display: block; width: 92px; height: 32px; padding: 0 8px; overflow: hidden; line-height: 30px; text-overflow: ellipsis; font-size: 11px; }
+.phone .chip::before { display: inline-block; margin-right: 6px; }
+.phone #theme-btn { order: 3; margin: 0; padding: 8px 4px; }
+.phone #help-btn { order: 3; padding: 9px 6px; }
+/* one row of keys: only those that do something now */
+.phone .keys { order: 5; flex: 1 1 100%; flex-wrap: nowrap; gap: 5px; overflow-x: auto; scrollbar-width: none; }
+.phone .key { flex: 1 0 auto; justify-items: center; min-width: 0; min-height: 42px; padding: 0 8px; align-content: center; font-size: 12.5px; white-space: nowrap; }
+.phone .key:disabled:not([data-act="debug"]), .phone body.locked .key:is([data-act="build"], [data-act="run"], [data-act="visual"]), .phone body:not(.locked) .key.move { display: none; }
+.phone .key i.both, .phone body.locked .key i.first, .phone body:not(.locked) .key i.then { display: none; }
+.phone body.locked .key i.then { display: inline; }
+.phone .notice { flex: none; padding: 4px 8px; font-size: 12px; }
+.phone .hist { flex: none; flex-wrap: nowrap; gap: 4px; padding: 2px 8px; }
+.phone .hist .text { padding: 8px 6px; font-size: 0; }
+.phone .hist .text span { font-size: 14px; }
+.phone .hist #h-now { font-size: 12px; }
+.phone .hist #h-at { min-width: 0; white-space: nowrap; font-size: 11px; }
+.phone .hist input { flex: 1 1 40px; min-width: 40px; max-width: none; }
+.phone #app { display: flex; flex-direction: column; }
+.phone .editor-pane { flex: 1 1 0; min-height: 60px; }
+.phone .split { flex: none; height: 15px; background: var(--paper); border-block: 1px solid var(--rule); }
+.phone .split::before { content: ""; display: block; width: 44px; height: 4px; margin: 5px auto; border-radius: 2px; background: var(--edge); }
+.phone .bottom { flex: none; height: var(--bottom, 36vh); max-height: 62%; }
+.phone #app > .side { display: none; }
+.phone .bottom > .side { flex: 1; min-height: 0; overflow: auto; border: 0; background: var(--sheet); }
+.phone #tab-side { display: block; }
+.phone .side .panel h2 { display: none; }
+.phone #watch-panel, .phone #stack-panel { flex: none; max-height: none; }
+.phone .tree { flex: none; overflow: visible; border-top: 0; }
+.phone .btabs { flex: none; scrollbar-width: none; }
+.phone .btabs button { padding: 12px 10px 10px; }
+.phone .btabs button.new::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 5px; border-radius: 50%; background: var(--yellow); vertical-align: 1px; }
+.phone .tabbar { flex: none; align-items: center; gap: 6px; padding: 0 6px; }
+.phone .tabs { flex: 0 1 auto; max-width: 46%; align-self: flex-end; scrollbar-width: none; }
+.phone .tab { min-height: 36px; }
+.phone #add { margin: 0; align-self: center; }
+.phone .tools { flex: 1 1 0; min-width: 0; margin: 0; padding: 0; overflow-x: auto; scrollbar-width: none; mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); }
+.phone .tools::after { content: ""; flex: none; width: 18px; }
+.phone .tools .text, .phone select.text { flex: none; min-height: 36px; padding: 0 8px; }
+.phone .tools #examples { order: -1; }
+.phone .tools #clear-bp { order: 1; }
+.phone .gut { width: 50px; }
+.phone .grip { display: none; }
+.phone .ln { padding-right: 15px; }
+.phone .ln::before { left: 3px; }
+.phone .lock { right: 12px; }
+.phone .lock.newcomer { left: 58px; }
+.phone .msg { grid-template-columns: auto 1fr; gap: 0 10px; padding: 7px 10px; }
+.phone .msg .what { grid-column: 1 / 3; }
+.phone .ptrt :is(th, td):nth-child(3) { display: none; }
+.phone .memt { margin: 0 4px 8px; font-size: 12px; }
+.phone .memt td { padding: 2px 3px; }
+.phone .seg { position: static; flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
+.phone .jump, .phone .row .tw { min-height: 28px; }
+.phone .row { padding-block: 3px; }
+.phone dialog { max-height: calc(100% - 24px); padding: 16px 16px 14px; overscroll-behavior: contain; }
+/* the keyboard is up for the code: the code gets the room, and the signs a phone keyboard hides */
+.phone body.typing :is(.split, .bottom, .hist) { display: none; }
+.phone body.typing .syms { display: flex; flex: none; gap: 4px; padding: 4px 6px; overflow-x: auto; background: var(--paper); border-top: 1px solid var(--rule); scrollbar-width: none; }
+.phone .syms button { flex: none; min-width: 36px; height: 38px; padding: 0 8px; border: 1px solid var(--rule); border-radius: 7px; background: var(--sheet); font: 15px/1 var(--mono); }
+/* iOS zooms into a field with smaller letters */
+@media (pointer: coarse) {
+  .phone .hl, .phone #src, .phone #in, .phone #watch-in, .phone #mem-at, .phone #flags, .phone .rn, .phone dialog select { font-size: 16px; }
+  .phone .tools select { width: 12ch; }
+  .phone .text:is(select) { font-size: 16px; }
+}
+/* a phone held sideways: code left, panel right, and one row on top */
+@media (max-height: 480px) and (pointer: coarse) and (orientation: landscape) {
+  .phone .bar { flex-wrap: nowrap; }
+  .phone .keys { order: 1; flex: 1 1 auto; min-width: 0; }
+  .phone .state { flex: 1 1 120px; }
+  .phone .chip { width: 34px; }
+  .phone #app { flex-direction: row; }
+  .phone .split { display: none; }
+  .phone .bottom { width: 44%; height: auto; max-height: none; }
+}

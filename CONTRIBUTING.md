@@ -16,10 +16,10 @@ You need Git, Node 24 or newer, and Chrome or Edge (for the browser tests). No W
 git clone https://github.com/TheDyXer/cc-compiler.git
 cd cc-compiler
 npm ci
-npm run get-image            # 80 MB: the disk image of the live site -> out/cc.erofs
-npm test                     # unit tests + the gcc engine on the real image, about 30 s
+npm run get-image            # 105 MB: the disk images of the live site -> out/cc.erofs, out/cpp.erofs
+npm test                     # unit tests + the gcc engine on the real images, about 3 minutes
 node build.mjs               # the site -> dist/site
-node tests/browser.mjs all   # the built site in headless Chrome, about 2 minutes
+node tests/browser.mjs all   # the built site in headless Chrome, about 6 minutes
 node tools/serve.mjs         # look at it: http://127.0.0.1:8790/  (?engine=lite for the interpreter)
 ```
 
@@ -41,10 +41,11 @@ like; to suggest a better shared set-up, change `contributor-setup/`.
 | `src/engine-lite.js`, `vendor/cc-lite.js` | The fallback interpreter (a built file, its source is not in this repository) |
 | `src/format.js` | The Format button: clang-format, held to changing white space only |
 | `src/dock.js` | The windows of a wide screen (Dockview) |
+| `src/look.js`, `src/pointers.js`, `src/gdb-look.js` | Pointers, Memory and the arrows at the code; what a pointer points to (pure functions); the part inside gdb |
 | `src/heap.js` | What the heap tracker's log means (Resources); the tracker itself is in `src/engine-gcc.js` |
 | `src/term.js`, `src/sw.js`, `src/examples.js` | Console text, service worker, the example programs |
 | `src/doc.html`, `docs/*.md`, `src/licenses.html` | The site's other pages |
-| `image/` | Builds the disk image (Alpine + gcc + gdb). Only needed to change what is inside it |
+| `image/` | Builds the disk images (Alpine + gcc + gdb; the C++ page's extra one). Only needed to change what is inside them |
 | `build.mjs` | `src/` -> `dist/site`. Plain copying with hashes in the paths; no bundler |
 | `tests/`, `tools/` | Tests; headless Chrome, local server, Markdown, image download |
 | `contributor-setup/` | The agent set-up, under names no agent loads by itself |
@@ -67,7 +68,7 @@ like; to suggest a better shared set-up, change `contributor-setup/`.
 ### Verify: a change is done when
 
 - `npm test` and `node tests/browser.mjs all` pass on the final build. Never report a test you did not run.
-- Page changes: look at screenshots at 1366x768 and 390x844, light and dark, GCC and `?engine=lite`.
+- Page changes: look at screenshots at 1366x768 and 390x844, light and dark, GCC and `?engine=lite`, and the C++ page (`/cpp/`).
 - Page changes: the Lighthouse accessibility score stays 100, and everything works with the keyboard.
 - Engine changes: compared with the real tool (`tests/ref` from GCC 13 on Windows, gdb's own command line).
 
@@ -83,10 +84,14 @@ like; to suggest a better shared set-up, change `contributor-setup/`.
 - **The security policy stays.** No inline scripts, nothing from other sites. The policy in `tools/serve.mjs` is the
   one production uses; a change that needs a wider one is a question for the owner.
 - **Old browsers get Lite**, so everything except `vm.js` must run there: no `light-dark()` and the like.
+- **A phone is the class `phone` on `<html>`** (`theme.js`), not a media query: a panel in a browser window of its own may be as narrow.
+  Its rules are in one place at the end of `style.css`; everything must fit one screen (`node tests/browser.mjs phone`).
+- **`/cpp/` is the same page** with `data-lang="cpp"`. What differs is decided in one place each (`CPP` in `app.js`, `.only-c` and `.only-cpp`).
 - **Colours live in `src/theme.css`**, both themes, 4.5:1 for text (`node tests/browser.mjs theme` checks it).
 - **A new page file goes into `PAGE` in `build.mjs`**, or it is not on the site.
 - **Text never becomes part of a command.** File names and gcc options are arguments; expressions go through `miQuote`.
 - **The editor line is 21 px** in both `LINE` (app.js) and `--lh` (style.css). Change both or neither.
+- **Elements are found once, at the start** (`$` in `app.js`): a window of its own takes them out of the page's document.
 - **The top bar is full.** It must stay one row from 1366 px up with the gcc engine, and nothing in it may move when its
   texts change (`node tests/browser.mjs details` checks both).
 - **Comments say why**, in one line, and the page speaks plain English.
@@ -107,6 +112,10 @@ like; to suggest a better shared set-up, change `contributor-setup/`.
   `MICommand` can return a dict as it is.
 - A panel that Dockview hides or moves is taken out of the page: scroll positions and a text field's undo are gone. The
   code window has the renderer "always" for that reason, the others put their scroll position back.
+- One gdb serves every session (`#park` in `engine-gcc.js`): what a session sets in it must hold for the next one too.
+- gdb's `-var-list-children` makes a part for every element of an array, also when asked for the first few: 500,000 take half a minute.
+- A linked `g++` looks for its headers next to its real place: the driver is copied, the headers are bind-mounted.
+- Reading `<iostream>` takes 5 s here. Anything that makes a C++ Build read headers again is felt.
 - `gdb` starts in about 1.5 s, one step takes about 60 ms. Anything done at every step is multiplied by 1,000 in
   Visualize.
 - The Lite engine answers quick steps synchronously; long loops must yield to the page.

@@ -1,6 +1,6 @@
 # Plan: format, windows, memory, pointers
 
-Written 2026-12-02. [The same as a page with a mock-up](plan.html) (download it to see it). Stages 1 to 3 are built. Numbers are measured on the real image under Node 24 on one Windows PC;
+Written 2026-12-02. [The same as a page with a mock-up](plan.html) (download it to see it). Stages 1 to 7 are built. Numbers are measured on the real image under Node 24 on one Windows PC;
 the working probes are in [`probes/`](probes) (`node docs/plans/probes/probe.mjs` runs them all and checks itself).
 
 ## The requests
@@ -85,7 +85,10 @@ was never freed was meant.
 Done when the numbers match hand-counted programs: a list, realloc, double free, a crash in the middle, recursion,
 several files.
 
-## Stage 4: Memory and Pointers
+## Stage 4: Memory and Pointers (built)
+
+How it came out is in [internals](../internals.md). Both arrow styles of the second sketch were built, as a choice; the heap
+structures are the Picture view; one look at a stop takes about 60 ms with everything on.
 
 1. **Memory tab.** 16 bytes a row, hex and text; go to an address, a variable or an expression; stack, heap, globals and
    code from `/proc/PID/maps`; variables and blocks outlined; bytes changed since the last stop in red. Only for now, not
@@ -103,7 +106,12 @@ several files.
 
 Done when every kind of target has a test against what gdb itself says.
 
-## Stage 6: small ones
+## Stage 5: phones (built)
+
+Found in Chrome's phone mode: the keys and the status took a third of the screen, the variables were below the code and the
+console below them, fields small enough for iOS to zoom, rows too small for a thumb, and sideways the desktop layout. Now one screen.
+
+## Stage 6: small ones (built)
 
 Each is a pull request of its own.
 
@@ -113,17 +121,20 @@ Each is a pull request of its own.
 - **More fonts.** Only fonts already on the visitor's computer: the page loads nothing from elsewhere.
 - **Docs for Visualize and looking back.** The Help has them; `docs/how-it-works.md` and `docs/internals.md` do not.
 
-## Stage 7: engine
+## Stage 7: engine (built)
 
 Each is a pull request of its own. Measure before building; say in the pull request what it costs a visitor.
 
-- **Keep one gdb alive between sessions.** Every Debug starts a new one (about 1.5 s).
+- **Keep one gdb alive between sessions.** Every Debug started a new one (about 1.5 s); now 0.3 s from the second on.
 - **Several CPU cores.** unkernel can, `src/vm.js` boots one. Measured 2026-12-02 (Node, one PC): cores alone change nothing
   (a Build of three files 555 ms with 1, 2 or 4; a step 15 to 17 ms), while the start takes 0.25 to 0.35 s longer and 2 to 4
   cores need 100 to 200 MB more. Only together with compiling the files side by side they help, and only projects with
-  several files: 2 files 547 to 340 ms, 5 files 1,320 to 475 ms with 4 cores. One file: nothing.
-- **C++.** The image has no `g++`, so it changes and grows; only the owner publishes an image. File names, the Build
-  command, Format (`main.c` in `src/format.js`) and the examples know only C today.
+  several files: 2 files 547 to 340 ms, 5 files 1,320 to 475 ms with 4 cores. One file: nothing. Built that way, as a choice in Options.
+  C++ (2026-12-03), 1 / 2 / 4 cores: 2 files 3.3 / 3.1 / 2.1 s, 5 files 9.3 / 5.3 / 4.8 s, one file nothing.
+- **C++.** The image has no `g++`, so it changes and grows; only the owner publishes an image. Built as a
+  second disk instead, so the base image and its visitors are left alone: `g++` and `libstdc++-dev` are 25 MB. Measured there:
+  `<iostream>` 6.3 s without and 1.0 s with a precompiled header; with that header as a part, `<vector>`, `<map>` or `<algorithm>` more
+  cost 0.6 to 0.7 s each, `<cmath>` 2.5, `<random>` 4.1.
 
 ## Measured
 

@@ -1,10 +1,10 @@
 # cc.colombus.fun
 
-A C compiler and debugger that runs in a browser tab. The real GCC builds the program and the real GDB steps it,
+A C and C++ compiler and debugger that runs in a browser tab. The real GCC builds the program and the real GDB steps it,
 on a small Linux that [unkernel](https://github.com/pithings/unkernel) boots inside the tab (WebAssembly). The site
 is static files only; nothing runs on a server and the code never leaves the visitor's computer.
 
-Live: https://cc.colombus.fun (since 2026-12-01).
+Live: https://cc.colombus.fun (since 2026-12-01), C++: https://cc.colombus.fun/cpp/ (since 2026-12-03).
 
 **How it works**, in two parts: [the tour](docs/how-it-works.md) follows a program from the editor to its output,
 and [Internals](docs/internals.md) has the commands, protocols and file formats. The site shows the same two texts
@@ -15,7 +15,7 @@ as pages (`build.mjs` renders `docs/*.md`).
 ```
 index.html + b/<hash>/app.js      the page: editor, breakpoints, watches, call stack, console
         |
-        +-- vm.js -> unkernel (vendor/unkernel-<version>/) boots img/cc-<hash>.bin in a worker
+        +-- vm.js -> unkernel (vendor/unkernel-<version>/) boots img/cc-<hash>.bin in a worker; the C++ page adds img/cpp-<hash>.bin
         |             engine-gcc.js: Build = gcc, Run = the program on a terminal, Debug = gdb through GDB/MI (mi.js)
         |
         +-- engine-lite.js -> cc-lite.js: a small C interpreter, used when the browser cannot run the kernel
@@ -39,12 +39,13 @@ People and coding agents: start with [CONTRIBUTING.md](CONTRIBUTING.md) (set-up,
 
 | Command | What it does |
 | --- | --- |
-| `npm run get-image` | Downloads the live site's disk image to `out/cc.erofs`, so nothing has to be built for the tests |
-| `npm test` | Unit tests, and the gcc engine against the real image in Node (needs `out/cc.erofs`) |
+| `npm run get-image` | Downloads the live site's two disk images to `out/`, so nothing has to be built for the tests |
+| `npm test` | Unit tests, and the gcc engine against the real images in Node (needs `out/cc.erofs` and `out/cpp.erofs`) |
 | `node image/build.mjs` | Builds `out/cc.erofs` (about 3 minutes, needs internet and WSL: see below) |
+| `node image/cpp.mjs` | Builds `out/cpp.erofs`, the C++ page's extra disk, for the gcc that is in `out/cc.erofs` (about 2 minutes) |
 | `node image/trace.mjs` | Records `image/hot-gcc.txt` and `hot-gdb.txt` again (after a package change) |
 | `node build.mjs` | Builds the site into `dist/site` |
-| `node tests/browser.mjs all` | Drives `dist/site` in headless Chrome: both engines, rough cases, offline |
+| `node tests/browser.mjs all` | Drives `dist/site` in headless Chrome: both engines, C++, a phone, rough cases, offline |
 | `CC_URL=https://cc.colombus.fun/ node tests/browser.mjs all` | The same against the live site (the offline part is skipped) |
 | `node tools/serve.mjs` | Serves `dist/site` on http://127.0.0.1:8790/ for a look |
 
@@ -92,7 +93,7 @@ This repository's own code is under the MIT license (`LICENSE`), except `image/m
 unkernel and is GPL-2.0-or-later (`image/mkfs/LICENSE`).
 
 What the built site ships is not in this repository and keeps its own licences: the kernel is GPL-2.0, and each
-package in the image has its own; `licenses.html` (generated from `image/packages.txt`) lists them with the places to
+package in the images has its own; `licenses.html` (generated from `image/packages.txt` and `image/cpp.json`) lists them with the places to
 get the source.
 
 `vendor/cc-lite.js` is the built file of the fallback interpreter (written for the first version of this site, MIT

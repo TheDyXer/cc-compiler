@@ -48,7 +48,14 @@ createKernel({ worker: true, kernel: "<kernel.bin>", distro: "<img/cc-HASH.bin>"
 - **`checkSupport()` runs first.** Without JSPI it reports "not supported"; the error is marked `unsupported`, and the
   page falls back to the interpreter without offering a reload.
 - **512 MiB of guest memory**, with 384 and 256 as fallbacks for browsers (phones) that refuse the larger block.
-- **No network device and no disk besides the image.** The root file system is an overlay: the image below,
+- **The C++ page** adds a second disk (`disks: [{ kind: "http", url: "<img/cpp-HASH.bin>", readOnly: true, prefetch }]`)
+  and asks for 768 MiB (section 5).
+- **CPU cores** are a choice in Options: 1, 2 or 4 (`cpus`; unkernel then boots its SMP kernel, each CPU in a thread of its
+  own). More than one lets a program's threads really run at the same time, and the engine compiles the files of a
+  project side by side (`gcc -c` each, then a link). It costs 0.1 to 0.5 s at the start and 100 to 200 MB per tab, and
+  does nothing for one file, so it is off by default. Measured (Node, one PC), 1 / 2 / 4 cores: C, 2 files 0.60 / 0.37 /
+  0.48 s; C++, 2 files 3.3 / 3.1 / 2.1 s; C++, 5 files 9.3 / 5.3 / 4.8 s.
+- **No network device and no other disk.** The root file system is an overlay: the image below,
   read-only, and memory above. Whatever the guest writes lives in RAM and is gone on reload.
 - **`vm.exited`** resolves when the kernel ends under the page (a trap in the guest, the tab out of memory). The page
   then says so and keeps the editor usable.
@@ -136,6 +143,11 @@ read while the program is paused.
 - **Values never set** are gcc's own warnings from two extra passes (`-O2 -Wall` and `-O0 -fanalyzer`, output to
   `/dev/null`), run after a Build while the Resources tab is open. They can miss a case and can be wrong.
 
+### Cancelling
+
+Stop during a Build aborts the `exec` (`AbortSignal`), and the engine answers `cancelled`. That ends gcc's driver only, so
+`cc1`, `as` and `ld` in the project's folder are ended by name, and the next Build waits for that. Writing the project's files is queued, so a cancelled Build and the next one cannot cross.
+
 `parseDiagnostics` reads three shapes of message:
 
 | Shape | Example |
@@ -144,9 +156,36 @@ read while the program is paused.
 | Linker, with a line (it knows it thanks to `-g`) | `ld: /home/user/project/main.c:4:(.text+0x18): undefined reference to 'twice'` |
 | Driver or linker without a position | `gcc: fatal error: cannot execute 'cc1'` |
 
+In C++ an error is often reported inside a library header. The line of the project that caused it stands above it
+(`main.cpp:9:14:   required from here`), and that is where the message points.
+
 If gcc failed and no line matched, the last line of its output becomes the error, so a failure is never silent.
 
-## 5. Run
+## 5. C++
+
+[`image/cpp.mjs`](../image/cpp.mjs) builds a second erofs image from the packages `g++` and `libstdc++-dev`, of the very
+version of the gcc in the base image. Order: `cc1plus`, the driver, the precompiled `<iostream>`, the headers of common
+programs (`image/hot-cpp.txt`), the rest. The page asks for the first 19 MiB in one request; the driver, the headers and
+the libraries follow on demand. In the guest, once per boot and as root (`CPP_SETUP`): mount `/dev/wdb` on `/opt/cpp`,
+bind its headers to `/usr/include/c++`, link `cc1plus` and the libraries into place, and copy the `g++` driver (a link
+would make it look for its headers next to its real place).
+
+- **Build.** One `g++ -c` or `gcc -c` per file, then a link by `g++`. A `-std` option meant for the other language is left out.
+- **Precompiled headers.** A file's leading `#include <...>` lines (`leadingIncludes`, also through the project's own headers as
+  far as they begin with includes) are a set. The largest precompiled set that is part of it is put in front with
+  `-include`; the file's own lines then find these headers read. Same headers, nothing more: a name without its include
+  stays an error. `iostream` and `string` come with the disk, for the default options. After a Build whose set was not
+  covered, `nice -n 19 g++ -x c++-header` makes it, and at most three are kept in the guest.
+- **Unchanged files** are not compiled again when the project's texts are all an object can depend on (`pure`): every
+  quoted include is one of the project's headers, and nobody uses `__DATE__`, `__TIME__` or `#embed`. What gcc said about
+  them is said again.
+- **The heap tracker** links a second object with weak `operator new` and `delete` in all their forms. Weak, so a
+  program's own win; in the executable, so `libstdc++.so` calls them too and a string it makes and takes away is in the log.
+- **gdb** gets `-enable-pretty-printing` and the printers of `gcc-gdb` (in the base image), and `skip -gfi` for
+  `/usr/include/c++`. A value of the library is a *dynamic* variable object: it has no `numchild`, only `has_more`, and a map
+  gives key, value, key, value. gdb puts the members of a class under `public` and `private`; they are shown without.
+
+## 6. Run
 
 `vm.spawn("/tmp/prog", [], { cwd })` starts the program on a pseudo-terminal. The terminal's line discipline does
 what a console does: it echoes typed characters, turns `\n` into `\r\n`, and turns Ctrl+C into SIGINT.
@@ -162,7 +201,7 @@ what a console does: it echoes typed characters, turns `\n` into `\r\n`, and tur
 On the page side ([`src/app.js`](../src/app.js), `output`), text is collected and drawn at most every 33 ms. If
 more than 400 000 characters wait, only the last 300 000 are kept.
 
-## 6. The console
+## 7. The console
 
 [`src/term.js`](../src/term.js) turns terminal bytes into lines of text. It is a line-oriented view, not a full
 terminal emulator:
@@ -179,28 +218,34 @@ terminal emulator:
 A sequence cut in two by the end of a chunk is held back until the rest arrives. There is no cursor addressing, so
 full-screen programs (ncurses) do not draw.
 
-## 7. Debug
+## 8. Debug
 
 A debug session is three processes in the guest:
 
 ```
 sh -c "trap '' INT; exec sleep 2147483647"   on a pseudo-terminal: it only holds /dev/pts/N open
-gdb -q -nx --interpreter=mi3 /tmp/prog       on pipes: the command channel
+gdb -q -nx --interpreter=mi3                 on pipes: the command channel
 /tmp/prog                                    started by gdb, with /dev/pts/N as its terminal
 ```
 
 The program needs a terminal of its own, apart from GDB's command channel, so that its output and GDB's answers
 never mix. The holder process ignores SIGINT, so a Ctrl+C typed for the program cannot take the terminal away.
 
-**Setup**, sent at once:
+**One gdb serves every session**: it takes a second to start, and 47 MB stay in use. After a session it is parked: `kill`
+(with `-exec-interrupt` first while the program runs), `-break-delete`, and it waits for the next one. One that does
+not answer within two seconds is thrown away. `maint set bfd-sharing off` keeps it from taking a new program of the same
+size and second for the old one.
+
+**Setup**, once per gdb, and from `-file-exec-and-symbols` on once per session:
 
 ```
 -gdb-set mi-async on              lets the engine interrupt a running program
 -gdb-set confirm off
 -gdb-set debuginfod enabled off
 -gdb-set startup-with-shell off
--inferior-tty-set /dev/pts/N
 -environment-cd /home/user/project
+-file-exec-and-symbols /tmp/prog
+-inferior-tty-set /dev/pts/N
 -break-insert -f "week.c:5"       one per breakpoint; -f keeps a line GDB cannot place yet as pending
 -exec-run                         or -exec-run --start, to stop on the first line of main
 ```
@@ -241,11 +286,30 @@ arrives: in the first moments of a session GDB is busy starting the program, and
   fails it only says "unable to create variable object", so the expression is evaluated plainly once more to get
   the real reason, for example `No symbol "x" in current context.`
 
+**Pointers** (`look()`, [`src/gdb-look.js`](../src/gdb-look.js)): an MI command in gdb's Python, sourced once per session when one of
+the two windows or the arrows first ask. `-cc-look 60 TRACKED` returns every frame up to `main` with its variables and their
+addresses, every pointer in them (through structs and arrays, 3 deep, 100 elements), what each points to, and, when memory is
+tracked, the insides of up to 60 live blocks that pointers lead to, read with the type of the pointer.
+
+- **What it points to** is looked up in this order: NULL, a function, a variable and the part of it (`t[1]`, `s.next`; the
+  pointer's own type decides where to stop), just past the end of an array, the stack, below the stack (a function that has
+  returned), the program's data or a string literal, readable, not readable. Blocks, also freed ones, are named on the page
+  from the tracker's log ([`src/pointers.js`](../src/pointers.js)).
+- **Not set yet.** A variable whose line comes later than the current one is skipped, as is one whose own line is about to run:
+  the pc is the first address of that line. In a caller, whose line holds the call under way, only a `for` counts as set.
+- **Arrows**: a tag at the end of the pointer's line, one colour and one wire per target in a lane right of all code it
+  passes, a filled tag at the target; or a box around both names and a curve. Only inside one file, and for recursion only
+  the innermost call.
+
+**Memory**: `place()` turns what was typed into an address (a pointer or array means what it points to, any other
+variable where it is), `-data-read-memory-bytes` page by page, because gdb gives nothing at all when the first byte cannot be
+read, `-data-write-memory-bytes`, and `/proc/PID/maps`.
+
 **Stale answers.** A counter is raised at every start and stop. Each callback carries the value it was created
 with, and one that arrives for an older session changes nothing. That is what makes Stop safe while GDB is still
 starting.
 
-## 8. Reading GDB/MI
+## 9. Reading GDB/MI
 
 [`src/mi.js`](../src/mi.js) parses one line into an object. The first character after the optional number gives the
 kind:
@@ -268,12 +332,12 @@ Details that matter:
 - **`miQuote`** wraps an expression as one MI argument. A line break inside it becomes a space, so a pasted watch
   cannot smuggle a second command to GDB.
 
-## 9. The engine contract
+## 10. The engine contract
 
 Both engines have the same shape (top of [`src/engine-gcc.js`](../src/engine-gcc.js)):
 
 ```
-build(files, flags)  -> { ok, diags: [{ file, line, col, sev, msg }], log }
+build(files, flags)  -> { ok, diags: [{ file, line, col, sev, msg }], log, cancelled }      cancel() ends it early
 start(mode, bps)        mode: "run", "continue" (debug to the first breakpoint), "step" (debug, stop at main)
 resume(mode)            "continue", "next", "step", "out"
 pause()  stop()  input(text)  eof()  setBreakpoints(bps)
@@ -281,13 +345,15 @@ stack()  -> [{ fn, args, file, line }]
 vars(i)  -> { args, locals }           i: index of the frame
 watch(text, i) -> node                 node: { name, type, value, kids } or { name, error }
 heap() -> { events, cut, lost, stack, rss } or null      the heap tracker (section 4); without it, and in Lite: null
+look() -> snapshot or null             every pointer and the variables around it (section 8); Lite: none
+place(text, i)  memory(addr, n)  poke(addr, bytes)  maps()      the Memory window; Lite: none
 unset(files, flags) -> diags or null   gcc's guesses about values never set; Lite: null
 on.output(text)   on.state({ state: "running" or "paused" or "exited" or "error", ... })
 ```
 
 None of it touches the page, so the same file runs under Node in the tests.
 
-## 10. The page
+## 11. The page
 
 [`src/app.js`](../src/app.js), plain DOM code:
 
@@ -312,9 +378,14 @@ None of it touches the page, so the same file runs under Node in the tests.
 { files: [{ name, text }], cur, bps: [{ file, line }], watches: ["t[i]"], flags, bottom, gut, layout, memo, track, tab, when }
 ```
 
-  The font and the format style are apart from it, under `cc.options`, written at once: a second open tab saves its own
+  The C++ page has its own, `cc.cpp.v1`. What Options holds besides the gcc options is apart from it, under `cc.options`, written at once: a second open tab saves its own
   project over this one, and must not bring the old font back.
 
+- **A window in a browser window of its own** (Dockview's popout, `popout.html`) takes its elements out of the page's document, so
+  the page finds its elements once, at the start. The theme, the font and the debugger's keys follow (`newWindow`).
+- **A phone** is a screen up to 820 px wide, or a touched one up to 480 px high. `theme.js` says so before anything is drawn (class
+  `phone` on `<html>`), and all its rules are in one place at the end of `style.css`. The page then is one screen: code
+  above, one panel below. While somebody types, `visualViewport` says what the keyboard leaves (`--vh`).
 - **Changed values in red.** The page works out the values of the last kept stop again, keyed by their path in the
   tree, and marks the ones that differ now.
 - **Kept stops.** A kept stop holds the values it showed. What is the same as when that variable was last kept is that
@@ -322,7 +393,7 @@ None of it touches the page, so the same file runs under Node in the tests.
 - **Late answers.** Each refresh of the panels raises a counter; an answer from the engine that belongs to an older
   stop is dropped.
 
-## 11. The disk image
+## 12. The disk image
 
 [`image/build.mjs`](../image/build.mjs) builds `out/cc.erofs` in three steps.
 
@@ -367,14 +438,14 @@ commands under `strace` inside the guest and keeps every file opened, in order o
 offsets, so they stay valid when the image is rebuilt. If a later image reads much outside the front, the build
 prints a warning to record them again.
 
-## 12. The service worker
+## 13. The service worker
 
 [`src/sw.js`](../src/sw.js) handles only GET requests to the site's own origin, and whatever fails in it falls back
 to the plain network.
 
 | Request | Policy | Why |
 | --- | --- | --- |
-| `/img/cc-HASH.bin` with a `Range` header | Answered from stored 256 KiB chunks when all are there; otherwise from the network, storing a copy | Browsers do not cache partial answers themselves |
+| `/img/cc-HASH.bin` and `/img/cpp-HASH.bin` with a `Range` header | Answered from stored 256 KiB chunks when all are there; otherwise from the network, storing a copy | Browsers do not cache partial answers themselves |
 | `/b/HASH/...`, `/vendor/unkernel-VERSION/...` | Cache first, kept for good | The version is in the path, so the content never changes |
 | The page, `version.json`, the icon, other pages | Network first, the stored copy when the network fails | Always the newest page online, a working page offline |
 
@@ -388,7 +459,7 @@ stored. Only whole chunks are stored. Chunks of an image that is no longer the s
 fetches the missing parts in steps of 4 MiB and posts progress back. The page itself loads the formatter, which puts
 it into the store too.
 
-## 13. The site build and its addresses
+## 14. The site build and its addresses
 
 [`build.mjs`](../build.mjs) writes `dist/site`. Addresses carry their version, so caching can be absolute:
 
@@ -396,7 +467,8 @@ it into the store too.
 | --- | --- | --- |
 | `/index.html`, `/sw.js`, `/version.json` | The page shell, the worker, what is live | Always checked |
 | `/b/HASH/` | The page's scripts and styles; HASH is over their content. clang-format has a folder of its own | For good |
-| `/img/cc-HASH.bin` | The disk image; HASH is over its bytes | For good |
+| `/cpp/` | The C++ page: `index.html` with `data-lang="cpp"` and its own title | Always checked |
+| `/img/cc-HASH.bin`, `/img/cpp-HASH.bin` | The disk images; HASH is over their bytes | For good |
 | `/vendor/unkernel-VERSION/` | unkernel's loader and `kernel.bin` (the WebAssembly kernel) | For good |
 
 Two more addresses are not files of the build: `/u/m.js` and `/u/api/m`. The web server passes them to a
@@ -409,7 +481,7 @@ service worker leaves them alone. The page reports clicks on Build, Run and Debu
 The big files end in `.bin`, and unkernel's two `.mjs` files in `.js`, because Cloudflare keeps those extensions at
 its edge by default. The pages you are reading are made by the same build from `docs/*.md` ([`tools/md.mjs`](../tools/md.mjs)).
 
-## 14. The fallback interpreter
+## 15. The fallback interpreter
 
 [`vendor/cc-lite.js`](../vendor/cc-lite.js) is one file with four parts:
 
@@ -430,14 +502,14 @@ when the debugger must stop, when input is wanted, or when a time slice of 25 ms
 **Stepping** follows GDB's rules for which line a step stops on (a `for` line, a call spread over several lines, a
 closing brace). They were measured on the real GDB and are held by recorded traces.
 
-## 15. What a hostile program can do
+## 16. What a hostile program can do
 
 The code you run is your own, but the limits are worth stating:
 
 - **It runs inside the guest**, and the guest has no network device and no way into the page. Even root in that
   Linux can only change a file system that lives in memory and is gone on reload. It cannot reach the internet or
   the page's storage.
-- **It can use the tab's CPU and up to 512 MiB of memory.** Stop ends it. If the guest itself dies, the page says so
+- **It can use the tab's CPU and up to 512 MiB of memory (768 on the C++ page).** Stop ends it. If the guest itself dies, the page says so
   and asks for a reload.
 - **Text that crosses a boundary is never spliced into a command.** File names are process arguments, gcc options
   are an argument list, watch expressions go through `miQuote`.
@@ -446,26 +518,26 @@ The code you run is your own, but the limits are worth stating:
 - **The page loads nothing from other sites.** The content security policy allows scripts, styles and connections
   only from the site's own origin.
 
-## 16. The tests
+## 17. The tests
 
 | Test | Compares with |
 | --- | --- |
 | [`tests/engine-gcc.test.mjs`](../tests/engine-gcc.test.mjs) | The engine in Node on the real image: output against a real GCC 13 on Windows ([`tests/ref`](../tests/ref), [`tests/proj`](../tests/proj)), stepping against GDB's command line in the same guest |
+| [`tests/engine-cpp.test.mjs`](../tests/engine-cpp.test.mjs) | The same for C++, with the extra disk |
+| [`tests/pointers.test.mjs`](../tests/pointers.test.mjs) | What is drawn of the pointers, from hand-made snapshots |
 | [`tests/mi.test.mjs`](../tests/mi.test.mjs), [`tests/term.test.mjs`](../tests/term.test.mjs), [`tests/md.test.mjs`](../tests/md.test.mjs), [`tests/heap.test.mjs`](../tests/heap.test.mjs) | Fixed inputs for the MI reader, the console, the Markdown step and the meaning of the heap log (counted by hand) |
-| [`tests/browser.mjs`](../tests/browser.mjs) | The built site in headless Chrome: both engines, endless loops, an output flood, a crash, a failed download, a visit with the server shut down, the windows, and Resources |
+| [`tests/browser.mjs`](../tests/browser.mjs) | The built site in headless Chrome: both engines, endless loops, an output flood, a crash, a failed download, a visit with the server shut down, the windows, Resources, Pointers and Memory, a phone, and the C++ page |
 
 The four results that rightly differ between this arm64 Linux and an x86 Windows are written down as `PLATFORM` in
 the engine test, with the reason for each.
 
-## 17. Known limits
+## 18. Known limits
 
-- **One program at a time, on one processor.** This site boots the guest on a single CPU, which is unkernel's
-  default. unkernel itself can boot on several (`cpus`, with its SMP kernel, each CPU in a thread of its own); the
-  site does not use that yet.
+- **One program at a time.**
 - **No full-screen terminal programs**: the console has no cursor addressing.
-- **A Build cannot be cancelled** once gcc runs.
-- **Each debug session starts a new gdb**, about 1.5 s.
-- **C only.** The image has no C++ compiler.
+- **A freed place that is given out again** counts as the new block for every pointer that still holds its address.
+- **C++** needs the real compiler: the interpreter knows C only. `<bits/stdc++.h>` works, but its first Build takes half a
+  minute. Step into does not enter a comparison that a library function like `std::sort` calls; a breakpoint does.
 - **The interpreter** refuses `union`, `long long`, `malloc`, files, `goto`, function pointers and arrays whose
   size is a variable.
 - **A trap in the WebAssembly kernel ends the session.** The page keeps your code; a reload starts a new Linux.

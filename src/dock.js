@@ -1,25 +1,31 @@
 // The desktop layout (Dockview): every window can be dragged by its tab onto another one (stacked) or to an edge
-// (split), floated (Shift+drag, or the tab's right-click menu), closed, and resized by the lines between windows.
+// (split), floated (Shift+drag, or the tab's right-click menu), closed, resized by the lines between windows, and, all
+// but the code, put into a browser window of its own (popout.html).
 // The windows are the page's own elements. Shown, one sits in its Dockview panel; hidden or closed, it waits on a
 // hidden shelf, so the rest of the page always finds it by its id.
-export const TITLES = { editor: "Code", watches: "Watches", stack: "Call stack", console: "Console", build: "Build messages", res: "Resources" };
-const PART = { editor: ".editor-pane", watches: "#watch-panel", stack: "#stack-panel", console: "#console", build: "#build", res: "#res" };
+export const TITLES = { editor: "Code", watches: "Watches", stack: "Call stack", console: "Console", build: "Build messages", res: "Resources", ptrs: "Pointers", mem: "Memory" };
+const PART = { editor: ".editor-pane", watches: "#watch-panel", stack: "#stack-panel", console: "#console", build: "#build", res: "#res", ptrs: "#ptrs", mem: "#mem" };
 // where a closed window opens again: next to the first of these that is open (the code always is)
 const HOME = {
   watches: [["stack", "above"], ["editor", "right"]], stack: [["watches", "below"], ["editor", "right"]],
   console: [["build", "within"], ["res", "within"], ["editor", "below"]], build: [["console", "within"], ["res", "within"], ["editor", "below"]],
   res: [["build", "within"], ["console", "within"], ["editor", "below"]],
+  ptrs: [["res", "within"], ["build", "within"], ["console", "within"], ["editor", "below"]],
+  mem: [["ptrs", "within"], ["res", "within"], ["build", "within"], ["console", "within"], ["editor", "below"]],
 };
-const LAYOUT = 2;      // a saved layout of another number is not used: it may lack a window that exists now
+const LAYOUT = 3;      // a saved layout of another number is not used, but one of the number before, which lacks these:
+const NEW = ["ptrs", "mem"];
 
-/** DV: Dockview's global. root: its box. shelf: a hidden box. saved: what onChange last got. Returns the controls. */
-export function startDock(DV, root, shelf, saved, bottom, onChange) {
+/** DV: Dockview's global. root: its box. shelf: a hidden box. saved: what onChange last got. onWindow(w): a browser
+ *  window of its own opened. Returns the controls. */
+export function startDock(DV, root, shelf, saved, bottom, onChange, onWindow) {
   const nodes = Object.fromEntries(Object.entries(PART).map(([id, sel]) => [id, document.querySelector(sel)]));
   const titles = { ...TITLES };      // as the page last named them: "Build messages (3)"
   let quiet = true;      // nothing is saved while a layout is put together
   const api = DV.createDockview(root, {
     theme: { ...DV.themeLight, className: "dockview-theme-light" },      // its colours come from theme.css, see style.css
-    getTabContextMenuItems: ({ panel }) => (panel.id === "editor" ? ["float", "maximize"] : ["float", "maximize", "separator", "close"]),
+    popoutUrl: "/popout.html",
+    getTabContextMenuItems: ({ panel }) => (panel.id === "editor" ? ["float", "maximize"] : ["float", "popout", "maximize", "separator", "close"]),
     createComponent: ({ name }) => {
       const el = document.createElement("div"), node = nodes[name];
       if (!node) throw new Error(`no window called ${name}`);
@@ -41,28 +47,28 @@ export function startDock(DV, root, shelf, saved, bottom, onChange) {
     add("stack", { referencePanel: "watches", direction: "below" }, { initialHeight: Math.round(root.clientHeight * 0.3) });
     add("console", { referencePanel: "editor", direction: "below" }, { initialHeight: bottom });
     add("build", { referencePanel: "console", direction: "within" }, { inactive: true });
-    add("res", { referencePanel: "build", direction: "within" }, { inactive: true });
+    for (const id of ["res", ...NEW]) add(id, { referencePanel: "console", direction: "within" }, { inactive: true });
   }
   function restore(s) {
     quiet = true;
     try {
-      if (!s || s.v !== LAYOUT) throw new Error("no saved layout");
+      if (!s || (s.v !== LAYOUT && s.v !== LAYOUT - 1)) throw new Error("no saved layout");
       api.fromJSON(s.dock);
+      if (s.v !== LAYOUT) for (const id of NEW) place(id, { inactive: true });
       if (!api.getPanel("editor")) throw new Error("the saved layout has no code window");
     } catch { standard(); }
     quiet = false;
   }
   restore(saved);
-  const changed = api.onDidLayoutChange(() => { if (!quiet) onChange({ v: LAYOUT, dock: api.toJSON() }); });
+  // while a window is out, the layout from before is the one to come back to: a page that loads may not open windows
+  const changed = api.onDidLayoutChange(() => { if (!quiet && !api.getPopouts().length) onChange({ v: LAYOUT, dock: api.toJSON() }); });
+  api.onDidAddPopoutGroup((p) => onWindow(p.window));
 
-  function open(id) {
-    let p = api.getPanel(id);
-    if (!p) {
-      const [ref, direction] = HOME[id].find(([r]) => api.getPanel(r));
-      p = api.addPanel({ id, component: id, title: titles[id], position: { referencePanel: ref, direction } });
-    }
-    p.api.setActive();
+  function place(id, more) {
+    const [ref, direction] = HOME[id].find(([r]) => api.getPanel(r));
+    return api.addPanel({ id, component: id, title: titles[id], position: { referencePanel: ref, direction }, ...more });
   }
+  function open(id) { (api.getPanel(id) || place(id)).api.setActive(); }
 
   // the keyboard, on a window's tab (Tab reaches it): Shift+arrows resize, Ctrl+Shift+arrows move
   root.addEventListener("keydown", (e) => {
@@ -98,6 +104,8 @@ export function startDock(DV, root, shelf, saved, bottom, onChange) {
     open,
     show: (id) => { if (!api.getPanel(id)?.api.isVisible) open(id); },      // in front, if another window hides it
     isOpen: (id) => !!api.getPanel(id),
+    /** Into a browser window of its own; resolves to false when the browser does not let it. */
+    pop: (id) => { if (!api.getPanel(id)) open(id); return api.addPopoutGroup(api.getPanel(id)); },
     close: (id) => api.getPanel(id)?.api.close(),
     title: (id, text) => { titles[id] = text; api.getPanel(id)?.api.setTitle(text); },
     reset: () => { restore(null); onChange(null); },

@@ -10,6 +10,7 @@ import { createKernel } from "unkernel";
 import { GccEngine, PROJECT, parseDiagnostics } from "../src/engine-gcc.js";
 import { EXAMPLES } from "../src/examples.js";
 import { heapState, perLine, checkLost, NO_LOST } from "../src/heap.js";
+import { pointers } from "../src/pointers.js";
 
 const here = fileURLToPath(new URL("./", import.meta.url));
 const image = here + "../out/cc.erofs";
@@ -480,11 +481,328 @@ test("heap: big memory stays out of the way of stepping", async () => {
   }
 });
 
+// every kind of thing a pointer can point to, in one program, two files and three functions
+const KINDS = [{ name: "main.c", text: `#include <stdio.h>
+#include <stdlib.h>
+#include "tree.h"
+
+int count = 3;
+static int *gp = &count;
+
+int add(int a, int b)
+{
+    return a + b;
+}
+
+int *dangling(void)
+{
+    int gone = 7;
+    int *volatile keep = &gone;
+    return keep;
+}
+
+void look(struct node *root, int *arr)
+{
+    char buf[16] = "hello";
+    char *inbuf = buf + 2;
+    const char *lit = "literal";
+    int *none = NULL;
+    int (*fn)(int, int) = add;
+    int *end = arr + 4;
+    struct node **pp = &root;
+    void *raw = arr;
+    int *wild = (int *)8;
+    struct pair { int x; int *y; } s = { 1, arr + 1 };
+    char *names[3] = { buf, "x", NULL };
+    printf("%d", *arr);
+    int *late = arr + 2;
+    printf("%d %s %s %p %d %p %p %p %p %d %s %p", *late, inbuf, lit, (void *)none, fn(1, 2), (void *)end, (void *)pp, raw, (void *)wild, *s.y, names[0], (void *)gp);
+}
+
+int main(void)
+{
+    int arr[4] = { 1, 2, 3, 4 };
+    struct node *root = make(1);
+    root->left = make(2);
+    root->right = make(3);
+    int *nums = malloc(3 * sizeof *nums);
+    nums[0] = 5; nums[1] = 6; nums[2] = 7;
+    int *mid = &nums[1];
+    char *old = malloc(8);
+    free(old);
+    int *dang = dangling();
+    look(root, arr);
+    free(nums);
+    return *mid + (dang != 0);
+}
+` }, { name: "tree.c", text: `#include <stdlib.h>
+#include "tree.h"
+struct node *make(int v)
+{
+    struct node *n = malloc(sizeof *n);
+    n->value = v;
+    n->left = n->right = NULL;
+    return n;
+}
+` }, { name: "tree.h", text: "struct node { int value; struct node *left, *right; };\nstruct node *make(int v);\n" }];
+
+test("pointers: every kind of target is named, as gdb itself says", async () => {
+  reset();
+  const b = await eng.build(KINDS, undefined, true);
+  assert.equal(b.ok, true, b.log);
+  await eng.start("continue", [{ file: "main.c", line: 33 }]);
+  assert.equal((await next(["paused"])).line, 33);
+  const hp = await eng.heap(), snap = await eng.look();
+  const st = heapState(hp.events), all = pointers(snap, st, KINDS), by = (n, fn) => all.find((p) => p.name === n && (!fn || p.fn === fn));
+  const says = (n, fn) => { const t = by(n, fn).target; return `${t.kind}: ${t.label}` + (t.file ? ` @${t.file}:${t.line}` : ""); };
+  assert.equal(says("root", "look"), "block: 24 B block 1 of line 5 @tree.c:5");
+  assert.equal(says("arr", "look"), "var: arr[0] @main.c:40");
+  assert.equal(says("inbuf"), "var: buf[2] @main.c:22");
+  assert.equal(says("lit"), 'text: "literal"');
+  assert.equal(says("none"), "null: NULL");
+  assert.equal(says("fn"), "fn: add() @main.c:8");
+  assert.equal(says("end"), "end: just past the end of arr @main.c:40");
+  assert.equal(says("pp"), "var: root @main.c:20");
+  assert.equal(says("raw"), "var: arr @main.c:40");
+  assert.equal(says("wild"), "bad: nothing (no memory there)");
+  assert.equal(says("s.y"), "var: arr[1] @main.c:40");
+  assert.equal(says("names[0]"), "var: buf[0] @main.c:22");
+  assert.equal(says("names[1]"), 'text: "x"');
+  assert.equal(says("names[2]"), "null: NULL");
+  assert.equal(says("gp"), "var: count @main.c:5");
+  assert.equal(says("root", "main"), "block: 24 B block 1 of line 5 @tree.c:5");
+  assert.equal(says("nums"), "block: 12 B block @main.c:44");
+  assert.equal(says("mid"), "block: 12 B block, 4 bytes in @main.c:44");
+  assert.equal(says("old"), "freed: memory freed on line 48 @main.c:48");
+  assert.match(says("dang"), /^(dead: a function that has returned|stack: )/);
+  assert.equal(by("late").target.kind, "unset", "its line has not run");
+  assert.deepEqual([by("root", "look").line, by("root", "main").line], [20, 41]);
+  // gdb's own word on the addresses
+  const ev = async (e) => parseInt((await eng.mi.send(`-data-evaluate-expression ${JSON.stringify("(long)(" + e + ")")}`)).value, 10);
+  for (const n of ["root", "arr", "inbuf", "lit", "end", "raw", "s.y", "names[0]"]) assert.equal(by(n, "look").to, await ev(n), n);
+  assert.equal(by("pp").to, await ev("&root"));
+  // the pointers inside the blocks, and the picture's rows
+  const inBlocks = all.filter((p) => p.frame === -2).map((p) => `${p.name} -> ${p.target.label}`).sort();
+  assert.deepEqual(inBlocks, ["left -> 24 B block 2 of line 5", "left -> NULL", "left -> NULL", "right -> 24 B block 3 of line 5", "right -> NULL", "right -> NULL"]);
+  assert.equal(snap.objs.length, 4);
+  assert.deepEqual(snap.objs.find((o) => o.s === 12).rows, [{ n: "", v: "{5, 6, 7}", to: null }]);
+  const main = snap.frames.find((f) => f.fn === "main");
+  assert.deepEqual(main.vars.find((v) => v.n === "arr").rows, [{ n: "", v: "{1, 2, 3, 4}", to: null }]);
+  // and it has not moved the program or the frame the page looks at
+  assert.equal((await eng.stack())[0].line, 33);
+  assert.match((await eng.watch("buf", 0)).value, /^"hello/);
+  await eng.stop();
+});
+
+test("pointers: the line under way, a for loop, recursion, big arrays, no tracking", async () => {
+  reset();
+  const code = `#include <stdio.h>
+struct n { struct n *next; int v; };
+int depth(struct n *p)
+{
+    return p ? 1 + depth(p->next) : 0;
+}
+int main(void)
+{
+    static int big[300000];
+    int huge[200000];
+    struct n b = { NULL, 2 }, a = { &b, 1 };
+    int *q = &a.v;
+    for (struct n *p = &a; p; p = p->next)
+        *q += p->v;
+    huge[0] = big[0] = depth(&a);
+    return huge[0] + *q;
+}
+`;
+  const files = [{ name: "main.c", text: code }];
+  await eng.build(files);
+  await eng.start("continue", [{ file: "main.c", line: 12 }, { file: "main.c", line: 13 }, { file: "main.c", line: 5 }]);
+  await next(["paused"]);
+  const at = async () => pointers(await eng.look(), null, files);
+  assert.equal((await at()).find((p) => p.name === "q").target.kind, "unset", "line 12 is about to run");
+  await eng.resume("continue"); await next(["paused"]);
+  let l = await at();
+  assert.equal(l.find((p) => p.name === "q").target.label, "a.v");
+  assert.equal(l.find((p) => p.name === "p")?.target.kind ?? "unset", "unset", "the for has not begun");
+  await eng.resume("next"); await next(["paused"]);
+  assert.equal((await at()).find((p) => p.name === "p").target.label, "a");
+  await eng.resume("next"); await next(["paused"]);
+  l = await at();
+  assert.equal(l.find((p) => p.name === "p").target.label, "a", "the for again, before p = p->next");
+  await eng.setBreakpoints([{ file: "main.c", line: 5 }]);
+  for (let i = 0; i < 3; i++) { await eng.resume("continue"); await next(["paused"]); }
+  const t = Date.now();
+  l = await at();
+  assert.ok(Date.now() - t < 400, `${Date.now() - t} ms`);
+  assert.deepEqual(l.filter((p) => p.name === "p").map((p) => [p.frame, p.target.label]), [[0, "NULL"], [1, "b"], [2, "a"]]);
+  await eng.stop();
+  assert.equal(await eng.look(), null, "nothing to look at");
+});
+
+test("memory: bytes, places by name, changing them, what is mapped where", async () => {
+  reset();
+  await eng.build([{ name: "main.c", text: `#include <stdlib.h>
+#include <string.h>
+int global = 0x55667788;
+int main(void)
+{
+    int x = 0x11223344, small = 5;
+    int *p = malloc(16);
+    char s[8] = "abc";
+    memset(p, 0xAA, 16);
+    x++;
+    return x == 9 ? 7 : small;
+}
+` }]);
+  await eng.start("continue", [{ file: "main.c", line: 10 }]);
+  await next(["paused"]);
+  const at = (t) => eng.place(t, 0);
+  const bytes = async (t, n) => [...(await eng.memory(await at(t), n))].map((b) => (b == null ? "--" : b.toString(16).padStart(2, "0"))).join(" ");
+  assert.equal(await bytes("x", 4), "44 33 22 11");
+  assert.equal(await bytes("&x", 4), "44 33 22 11");
+  assert.equal(await bytes("p", 4), "aa aa aa aa", "a pointer: what it points to");
+  assert.equal(await bytes("p + 3", 4), "aa aa aa aa");
+  assert.equal(await bytes("s", 4), "61 62 63 00");
+  assert.equal(await bytes("global", 4), "88 77 66 55");
+  const a = await at("x");
+  assert.equal(await at("0x" + a.toString(16)), a);
+  assert.equal(await at(String(a)), a);
+  assert.equal(await at("small"), await at("&small"), "a number in a variable is not an address");
+  await assert.rejects(at("nosuch"), /No symbol "nosuch"/);
+  await assert.rejects(at("x +"), /./);
+  assert.deepEqual([...(await eng.memory(8, 4))], [null, null, null, null], "nothing there");
+  const maps = await eng.maps();
+  const inside = (v) => maps.find((m) => v >= m.from && v < m.to);
+  assert.equal(inside(a).name, "[stack]");
+  assert.match(inside(await at("global")).name, /\/prog$/);
+  assert.match(inside(await at("main")).perm, /x/);
+  // the end of a mapping: what is there, and dashes for what is not
+  const end = inside(a).to, edge = await eng.memory(end - 4, 8);
+  assert.deepEqual([...edge].map((b) => b == null), [false, false, false, false, true, true, true, true]);
+  // changed by hand: the program sees it
+  await eng.poke(a, [8, 0, 0, 0]);
+  assert.equal((await eng.watch("x", 0)).value, "8");
+  await assert.rejects(eng.poke(8, [1]), /./);
+  await eng.resume("continue");
+  assert.equal((await next(["exited"])).code, 7);
+  assert.equal(await eng.memory(a, 4), null);
+  assert.equal(await eng.maps(), null);
+});
+
 test("unset: gcc's guesses about values used before they are set, with their lines", async () => {
   const src = "#include <stdio.h>\nint main(void)\n{\n    int sum;\n    for (int i = 0; i < 3; i++)\n        sum += i;\n    int x;\n    printf(\"%d %d\\n\", sum, x);\n    return 0;\n}\n";
   const d = await eng.unset([{ name: "main.c", text: src }]);
   assert.deepEqual(d.map((x) => [x.file, x.line]), [["main.c", 6], ["main.c", 8]], JSON.stringify(d));
   assert.match(d[1].msg, /'x' is used uninitialized/);
+});
+
+// the processes of these names (there is no pgrep in the image)
+const running = async (...names) => (await vm.exec("sh", ["-c", "cat /proc/[0-9]*/comm 2>/dev/null"])).stdout.split("\n").filter((n) => names.includes(n));
+
+test("one gdb serves every session: the second start is quick, and knows the new program and only the new breakpoints", async () => {
+  const prog = (k) => [{ name: "main.c", text: `#include <stdio.h>\nint f(int a)\n{\n    return a + ${k};\n}\nint main(void)\n{\n    int x = f(${k});\n    printf("%d\\n", x);\n    return 0;\n}\n` }];
+  const pid = async () => (await vm.exec("sh", ["-c", "pidof gdb"])).stdout.trim();
+  // ended by itself, stopped while paused, stopped while it runs, crashed: each leaves a gdb the next session can use
+  const ends = [
+    async () => { await eng.resume("continue"); await next(["exited"]); },
+    async () => { await eng.stop(); },
+    async () => { await eng.resume("continue"); await next(["exited"]); },
+  ];
+  let first = "";
+  for (let k = 1; k <= 3; k++) {
+    reset();
+    await eng.build(prog(k));
+    const t = Date.now();
+    await eng.start("continue", [{ file: "main.c", line: 4 }]);
+    const at = await next(["paused", "error", "exited"]);
+    assert.deepEqual([at.state, at.line], ["paused", 4]);
+    if (k === 1) first = await pid(); else assert.equal(await pid(), first, `session ${k} has a gdb of its own`);
+    assert.equal((await eng.vars(0)).args[0].value, String(k));
+    reset();
+    await eng.start("continue", [{ file: "main.c", line: 9 }]);      // the breakpoint of line 4 is gone
+    const two = await next(["paused", "error", "exited"]);
+    assert.deepEqual([two.state, two.line], ["paused", 9]);
+    assert.equal((await eng.vars(0)).locals[0].value, String(2 * k));
+    await ends[k - 1]();
+    if (k === 2) continue;
+    assert.equal(text(), `${2 * k}\n`);
+  }
+  // Stop while the program waits for input, then Stop while gdb itself is only just starting
+  reset();
+  await eng.build([{ name: "main.c", text: '#include <stdio.h>\nint main(void)\n{\n    int n;\n    scanf("%d", &n);\n    return n;\n}\n' }]);
+  await eng.start("continue", []);
+  await new Promise((r) => setTimeout(r, 300));
+  await eng.stop();
+  reset();
+  await eng.start("step", []);
+  assert.equal((await next(["paused"])).line, 3);
+  assert.equal(await pid(), first, "Stop while running costs the gdb");
+  const starting = eng.start("step", []);
+  await eng.stop();
+  await starting.catch(() => {});
+  reset();
+  await eng.start("step", []);
+  assert.equal((await next(["paused"])).line, 3);
+  await eng.stop();
+  for (let i = 0; i < 40 && (await running("prog")).length; i++) await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(await running("prog"), [], "a program is left running");
+});
+
+test("a gdb that dies between two sessions is replaced", async () => {
+  reset();
+  await eng.build(week);
+  await eng.start("step", []);
+  await next(["paused"]);
+  await eng.stop();
+  await new Promise((r) => setTimeout(r, 300));
+  await vm.exec("sh", ["-c", "kill -9 $(pidof gdb)"]);
+  await new Promise((r) => setTimeout(r, 300));
+  reset();
+  await eng.start("step", []);
+  assert.equal((await next(["paused", "error"])).state, "paused");
+  // and one that dies during a session ends that session
+  reset();
+  await vm.exec("sh", ["-c", "kill -9 $(pidof gdb)"]);
+  assert.match((await next(["error"])).msg, /debugger/);
+});
+
+test("a Build can be cancelled: gcc is gone, nothing is reported, the next Build works", async () => {
+  const slow = [{ name: "main.c", text: "#define A(x) x+x+x+x+x+x+x+x\n#define B(x) A(A(x))\n#define C(x) B(B(x))\nint main(void)\n{\n    volatile int v = 1;\n    return C(C(v));\n}\n" }];
+  const t = Date.now(), b = eng.build(slow);
+  setTimeout(() => eng.cancel(), 900);
+  const r = await b;
+  assert.equal(r.cancelled, true, r.log.slice(0, 300));
+  assert.deepEqual([r.ok, r.diags], [false, []]);
+  assert.ok(Date.now() - t < 4000, `${Date.now() - t} ms`);
+  await new Promise((ok) => setTimeout(ok, 300));
+  assert.deepEqual(await running("cc1", "gcc", "as", "ld"), [], "a compiler is left running");
+  // pressed again at once: the next Build is not the one that is ended
+  const again = eng.build(slow);
+  setTimeout(() => eng.cancel(), 700);
+  assert.equal((await again).cancelled, true);
+  assert.equal((await eng.build(week)).ok, true);
+  eng.cancel();      // nothing to cancel: nothing happens
+  assert.equal((await eng.build(week)).ok, true);
+});
+
+test("with several CPU cores the files are compiled side by side: same messages, same program", async () => {
+  const bad = [{ name: "a.c", text: "int a(void)\n{\n    int unused;\n    return nope;\n}\n" }, { name: "b.c", text: "int a(void);\nint main(void)\n{\n    int u2;\n    return a() + c();\n}\n" }];
+  const link = [{ name: "a.c", text: "int gone(void);\nint a(void)\n{\n    return gone();\n}\n" }, { name: "b.c", text: "int a(void);\nint main(void)\n{\n    return a();\n}\n" }];
+  const one = [await eng.build(bad), await eng.build(link)];
+  eng.cpus = 2;
+  try {
+    const two = [await eng.build(bad), await eng.build(link)];
+    for (const i of [0, 1]) assert.deepEqual([two[i].ok, two[i].diags], [one[i].ok, one[i].diags]);
+    assert.match(two[0].log, /^\$ gcc .* -c .*a\.c\n/);
+    reset();
+    assert.equal((await eng.build(week, undefined, true)).ok, true);
+    await eng.start("run");
+    assert.equal((await next(["exited", "error"])).code, +read("proj/bug.code"));
+    assert.equal(text(), read("proj/bug.out"));
+    const slow = [...week, { name: "slow.c", text: "#define A(x) x+x+x+x+x+x+x+x\n#define B(x) A(A(x))\n#define C(x) B(B(x))\nint slow(void)\n{\n    volatile int v = 1;\n    return C(C(v));\n}\n" }], b = eng.build(slow);
+    setTimeout(() => eng.cancel(), 900);
+    assert.equal((await b).cancelled, true);
+  } finally { eng.cpus = 1; }
 });
 
 test("the user's gcc options are used, and the defaults accept pre-C99 habits as gcc 13 does", async () => {

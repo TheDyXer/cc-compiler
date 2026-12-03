@@ -20,24 +20,18 @@ names it; until then it is free.
 | 2026-12-03 | The known bugs: big local arrays no longer hold up a stop (31 s to 0.1 s), 1,000 kept stops of one no longer fill the memory (130 MB to 3), undo after the windows came late, no jump on a phone while the page loads, the code of another tab is kept and offered. Also found: with GCC, Next line marked no changed values |
 | 2026-12-03 | Autocomplete: names that exist at the caret with their types, members, headers; gcc decides (`src/complete.js`). Lite offers the words of the files |
 | 2026-12-03 | Stage 3, Resources: memory per line and per block, freed or not, no pointer left, values never set; Track memory switches it on (by oOXenonTitareOo) |
+| 2026-12-03 | Stage 4: Memory (browse, change bytes) and Pointers (what every pointer points to; arrows in the code as wires or from name to name; a picture of functions and blocks) |
+| 2026-12-03 | Stage 5, phones: one screen, only the keys that matter, variables next to the code, signs above the keyboard, sideways |
+| 2026-12-03 | Stage 6: a Build can be cancelled, format on save, more fonts, a panel in a browser window of its own, docs for Visualize and looking back |
+| 2026-12-03 | Stage 7: one gdb for all sessions (the next Debug starts in 0.3 s, not 1.5), CPU cores as a choice in Options, C++ at [cc.colombus.fun/cpp](https://cc.colombus.fun/cpp/) |
 
 ## Next
 
-The plan with all measurements, task lists and probes: [docs/plans/memory-windows-format.md](docs/plans/memory-windows-format.md).
-The stages can be done in any order.
+Nothing is planned: stages 1 to 7 are done. Ideas are welcome (below). The plan they came from, with all measurements and
+probes: [docs/plans/memory-windows-format.md](docs/plans/memory-windows-format.md).
 
-| Stage | What | Size | Taken by |
-| --- | --- | --- | --- |
-| 4 | Memory tab (browse addresses, edit memory by hand). Pointers tab with arrows in the code; heap structures drawn as boxes | medium | TheDyXer, in progress |
-| 5 | Phones: optimise the site for mobile. Today there is a one-column page below 820 px that has never been tried on a real phone. Not in the plan file yet: start with a list of what is wrong on a real phone | not estimated | TheDyXer, in progress |
-| 6 | Small ones, each on its own: cancel a Build; format on save; more fonts; docs for Visualize and looking back; a panel in a browser window of its own | small each | TheDyXer, in progress |
-| 7 | Engine, each on its own: keep one gdb alive between sessions; several CPU cores; C++ | not estimated | TheDyXer, in progress |
-
-**Open questions, owner decides before the part is built:**
-
-- Stage 4, the arrows: the first sketch was rejected (arrows ended in empty space and it was not clear what pointed
-  where). Make a new sketch and get an OK before writing code.
-- "Resize next to the lines" was built as a drag handle on the line-number column. Not confirmed that it was meant.
+**Open question, owner decides:** "Resize next to the lines" was built as a drag handle on the line-number column. Not
+confirmed that it was meant.
 
 ## Known bugs
 
@@ -50,13 +44,13 @@ Not a bug: Next line never finishes on `while (1) { n++; }` in Lite. The real gd
 
 ## Not tested yet
 
-Safari, real phones, macOS and Linux as a development machine.
+Safari, real phones (their layout is tested in Chrome's phone mode, without a real keyboard and browser bars), Firefox with the windows, Pointers, Memory and C++, macOS and Linux as a development machine.
 
 ## Ideas are open
 
 Anyone may propose one, also if it is only a sentence: open an [issue](https://github.com/TheDyXer/cc-compiler/issues)
 that says what it is and who it helps. If it fits "Decided" below and the owner says yes, it moves into "Next" and
-anyone may build it. No idea is waiting right now: the earlier ones are in stages 4, 6 and 7.
+anyone may build it. No idea is waiting right now: the earlier ones are built.
 
 ## Decided, do not reopen without the owner
 
@@ -66,6 +60,9 @@ anyone may build it. No idea is waiting right now: the earlier ones are in stage
 | clang-format, not Prettier | Prettier has no C support, official or listed plugin (checked 2026-12-02) |
 | Dockview for the windows | Full docking was asked for; it has no dependencies and works without a framework |
 | No AddressSanitizer or Valgrind | Not in the image; the tracker and gdb's Python do the job without a bigger download |
+| Both arrow styles stay, as a choice; off at first | The owner's choice (2026-12-03). The tracker they need is only in programs of visitors who asked |
+| C++ is a page and a disk of its own | Visitors of the C page download nothing of it (25 MB) |
+| One CPU core unless somebody chooses more | More do nothing for one file, start later and need 100 to 200 MB more (measured) |
 | Memory tools need the real GCC | Lite has no `malloc`; its tabs say so |
 | No `CLAUDE.md`, `AGENTS.md`, `.claude/` or `.mcp.json` in the repository | A merged pull request must not steer anybody's agent |
 | No server-side compiling, no account, no third-party scripts | The promise of the site: the code stays on the visitor's computer |

@@ -134,11 +134,11 @@ td:first-child { white-space: nowrap; font-weight: 600; }
 </ol>
 <p><b>Done when:</b> numbers match hand-counted test programs: lists, realloc, double free, a crash in the middle, recursion, several files.</p></div>
 
-<div class="stage"><h3>Stage 4: Memory browser and Pointers</h3><p class="meta">Medium. Requests 7, 9. Builds on stage 3's block list.</p>
+<div class="stage"><h3>Stage 4: Memory browser and Pointers</h3><p class="meta">Built, with two arrow styles to choose from and a picture of functions and blocks. Requests 7, 9.</p>
 <ol>
 <li><b>Memory tab.</b> 16 bytes per row, hex and text. Go to an address, a variable or an expression. Variables and heap blocks are outlined; bytes changed since the last stop are red.</li>
 <li><b>Pointers tab.</b> Every pointer in scope, in all functions on the call stack, inside structs and arrays too. The target is named: variable, array element, heap block with its malloc line, function, NULL, dangling (freed memory, or a function that has returned).</li>
-<li><b>Arrows.</b> <b>The first sketch was rejected; a new one comes first.</b> From the pointer's line to the target's line, routed to the right of the code. The selected pointer is solid, the others are thin. A target in another file gets a small <code>→ week.c:12</code> label.</li>
+<li><b>Arrows.</b> From the pointer's line to the target's line, routed to the right of the code. The selected pointer is solid, the others are thin. A target in another file gets a small <code>→ week.c:12</code> label.</li>
 </ol>
 <p><b>Done when:</b> every target kind above has a test against what GDB itself says.</p></div>
 
@@ -166,7 +166,7 @@ td:first-child { white-space: nowrap; font-weight: 600; }
 </ul>
 
 <h2>Ideas</h2>
-<p>Ideas are open: anyone may propose one as an issue on GitHub. The earlier ones are in the plan now. Stage 2: panels in browser windows of their own. Stage 4: editing memory by hand, heap structures drawn as boxes. Stage 6, small ones: cancel a Build, format on save, more fonts, docs for Visualize. Stage 7, engine: one gdb kept between sessions, several CPU cores, C++.</p>
+<p>Built too (3 December 2026): phones (stage 5); cancel a Build, format on save, more fonts, a panel in a browser window of its own (stage 6); one gdb for all sessions, CPU cores as a choice, C++ on a page of its own (stage 7). Ideas are open: anyone may propose one as an issue on GitHub.</p>
 </main>
 </body>
 </html>

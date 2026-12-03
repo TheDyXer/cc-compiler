@@ -2,21 +2,30 @@
 // contract): the real gcc and gdb where the browser can run them, the small interpreter where it cannot.
 import { TermBuffer } from "./term.js";
 import { LiteEngine, LITE_LIMITS } from "./engine-lite.js";
-import { DEFAULT_FLAGS } from "./engine-gcc.js";
-import { EXAMPLES } from "./examples.js";
+import { DEFAULT_FLAGS as C_FLAGS, DEFAULT_CPP_FLAGS } from "./engine-gcc.js";
+import { EXAMPLES as C_EXAMPLES, CPP_EXAMPLES } from "./examples.js";
 import { STYLES, sameCode, follow, load as loadFormatter, format } from "./format.js";
 import { startDock, TITLES } from "./dock.js";
 import { startSuggest } from "./complete.js";
 import { heapState, perLine, checkLost, NO_LOST, bytes } from "./heap.js";
+import { lookWindows } from "./look.js";
 
-const $ = (id) => document.getElementById(id);
+// found once: a window of its own in the browser (dock.js) takes its elements out of this document
+const els = new Map([...document.querySelectorAll("[id]")].map((e) => [e.id, e]));
+const $ = (id) => els.get(id);
+const focused = (e) => e.ownerDocument.activeElement === e;
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const STORE = "cc.v1";
+// the C++ page (cc.colombus.fun/cpp) is this page with other code in it, other examples and another disk in the machine
+const CPP = document.documentElement.dataset.lang === "cpp";
+const DEFAULT_FLAGS = CPP ? DEFAULT_CPP_FLAGS : C_FLAGS, EXAMPLES = CPP ? CPP_EXAMPLES : C_EXAMPLES;
+const isCode = (name) => (CPP ? /\.(c|h|cpp|cc|cxx|hpp)$/i : /\.[ch]$/i).test(name), isCppFile = (name) => CPP && !/\.c$/i.test(name);
+const NAME = CPP ? /^[\w.-]+\.(cpp|cc|cxx|hpp|c|h|txt)$/i : /^[\w.-]+\.(c|h|txt)$/i;
+const STORE = CPP ? "cc.cpp.v1" : "cc.v1";
 // kept twice: for this tab (two open tabs do not take each other's code at a reload) and for the next new one
 const STORES = ["sessionStorage", "localStorage"];
 const LINE = 21;                 // height of one editor line in px; the CSS has the same number as --lh
+const HELLO = CPP ? '#include <iostream>\n\nint main()\n{\n    std::cout << "Hello!" << std::endl;\n    return 0;\n}\n' : '#include <stdio.h>\n\nint main(void)\n{\n    printf("Hello!\\n");\n    return 0;\n}\n';
 const PAD = 8;                   // above the first line, px; --pad in the CSS
-const HELLO = '#include <stdio.h>\n\nint main(void)\n{\n    printf("Hello!\\n");\n    return 0;\n}\n';
 const FIRST = EXAMPLES[0].files;
 const lineStart = (s, line) => { let a = 0; for (let k = 1; k < line; k++) { const n = s.indexOf("\n", a); if (n < 0) break; a = n + 1; } return a; };
 const GUT = [44, 200];           // the line-number column: narrowest and widest, px
@@ -31,6 +40,7 @@ let active = false;              // a program is running or paused; while it is,
 let phase = "";                  // "running" | "paused" | "error" (crashed under the debugger), "" when nothing runs
 let waiting = false;             // the program sits in an input call (only the interpreter can tell)
 let working = false;             // a Build or a start is under way
+let building = false;            // gcc is at it: Stop ends that
 let stop = null;                 // where the program is paused or crashed: { file, line, crash }
 let frames = [];                 // call stack at that moment, innermost first
 let frameSel = 0;                // the frame whose variables are shown
@@ -53,7 +63,7 @@ let rec = 0;                     // steps Visualize may still keep; 0 = not reco
 let turn = 0;                    // when Visualize last let the page draw (performance.now())
 let bpsLater = false;            // breakpoints changed while Visualize recorded: they reach the debugger when it ends
 
-function fresh(files) { return { files: files.map((f) => ({ name: f.name, text: f.text })), cur: 0, bps: [], watches: [], flags: DEFAULT_FLAGS, bottom: Math.round(Math.min(210, Math.max(130, window.innerHeight * 0.27))), gut: 62, layout: null, memo: "now", track: false, tab: "", when: 0 }; }
+function fresh(files) { return { files: files.map((f) => ({ name: f.name, text: f.text })), cur: 0, bps: [], watches: [], flags: DEFAULT_FLAGS, bottom: Math.round(innerWidth > 820 ? Math.min(210, Math.max(130, innerHeight * 0.27)) : Math.max(130, innerHeight * 0.36)), gut: 62, layout: null, memo: "now", track: false, arrows: "", ptrview: "list", tab: "", when: 0 }; }
 // what was stored, with everything in it checked; null: no project
 function clean(s) {
   if (!s || !Array.isArray(s.files) || !s.files.length || !s.files.every((f) => f && typeof f.name === "string" && typeof f.text === "string")) return null;
@@ -68,6 +78,8 @@ function clean(s) {
     layout: s.layout && typeof s.layout === "object" ? s.layout : null,      // dock.js checks the rest
     memo: ["", "now", "total"].includes(s.memo) ? s.memo : "now",
     track: s.track === true,
+    arrows: ["wires", "names"].includes(s.arrows) ? s.arrows : "",
+    ptrview: s.ptrview === "pic" ? "pic" : "list",
     tab: typeof s.tab === "string" ? s.tab : "", when: s.when > 0 ? s.when : 0,      // which tab it is from, and when it was last saved (see "other tabs")
   };
 }
@@ -78,22 +90,29 @@ function load() {
   } catch (e) { /* nothing stored, or storage is switched off: start with the example */ }
   return fresh(FIRST);
 }
-// font and format style are kept apart from the project: another open tab that saves its own does not bring the old ones back
-const look = { font: "", style: "allman" };
+// what Options holds, but for the gcc options, is kept apart from the project: another open tab that saves its own does not bring the old ones back
+const FONTS = { vscode: 'Consolas, Menlo, Monaco, "Droid Sans Mono", "Courier New", monospace' };
+for (const f of ["Cascadia Code", "Consolas", "Courier New", "DejaVu Sans Mono", "Fira Code", "Hack", "IBM Plex Mono", "JetBrains Mono", "Lucida Console", "Menlo", "Monaco", "Roboto Mono", "SF Mono", "Source Code Pro", "Ubuntu Mono"]) FONTS[f] = `"${f}", monospace`;
+const CPUS = [1, 2, 4];
+const look = { font: "", style: "allman", onsave: false, cpus: 1 };
 try {
   const o = JSON.parse(localStorage.getItem("cc.options")) || {};
-  if (o.font === "vscode") look.font = o.font;
+  if (Object.keys(FONTS).includes(o.font)) look.font = o.font;
   if (Object.keys(STYLES).includes(o.style)) look.style = o.style;
+  if (CPUS.includes(o.cpus)) look.cpus = o.cpus;
+  look.onsave = o.onsave === true;
 } catch (e) { /* nothing readable stored: the standard ones */ }
 let saveTimer = 0, named = null;      // named: this tab knows its name (startTab())
 function save() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
-    await named;
-    keepOther();
-    st.when = Date.now();
-    for (const store of STORES) try { self[store].setItem(STORE, JSON.stringify(st)); } catch (e) { /* storage full or off: the work is just not kept */ }
-  }, 250);
+  saveTimer = setTimeout(saveNow, 250);
+}
+async function saveNow() {
+  clearTimeout(saveTimer);
+  await named;
+  keepOther();
+  st.when = Date.now();
+  for (const store of STORES) try { self[store].setItem(STORE, JSON.stringify(st)); } catch (e) { /* storage full or off: the work is just not kept */ }
 }
 const file = () => st.files[st.cur];
 const live = () => active && (phase === "paused" || phase === "error");
@@ -139,7 +158,7 @@ function rename(i) {
     done = true;
     const name = inp.value.trim();
     if (keep && name && name !== old) {
-      if (!/^[\w.-]+\.(c|h|txt)$/i.test(name) || name.startsWith("-")) setState("A file name ends in .c, .h or .txt and has no spaces: main.c, parking.h", "err");
+      if (!NAME.test(name) || name.startsWith("-")) setState(CPP ? "A file name ends in .cpp, .h, .hpp, .c or .txt and has no spaces: main.cpp, parking.h" : "A file name ends in .c, .h or .txt and has no spaces: main.c, parking.h. C++ has a page of its own: Language in Options", "err");
       else if (st.files.some((f, k) => k !== i && f.name === name)) setState(`There already is a file called ${name}`, "err");
       else {
         st.files[i].name = name;
@@ -175,8 +194,9 @@ $("tabs").addEventListener("click", async (e) => {
 // the + sits next to the tab list, not in it: a list of tabs holds tabs only (screen readers count them)
 $("add").addEventListener("click", () => {
   let n = 1;
-  while (st.files.some((f) => f.name === `file${n}.c`)) n++;
-  st.cur = addFile(`file${n}.c`, "");
+  const ext = CPP ? ".cpp" : ".c";
+  while (st.files.some((f) => f.name === `file${n}${ext}`)) n++;
+  st.cur = addFile(`file${n}${ext}`, "");
   renderTabs(); loadEditor(); save();
   rename(st.cur);
 });
@@ -189,14 +209,14 @@ $("tabs").addEventListener("keydown", (e) => {
 });
 
 function replaceProject(files, more) {
-  st = Object.assign(fresh(files), { watches: st.watches, bottom: st.bottom, flags: st.flags, gut: st.gut, layout: st.layout, memo: st.memo, track: st.track, tab: st.tab }, more);
+  st = Object.assign(fresh(files), { watches: st.watches, bottom: st.bottom, flags: st.flags, gut: st.gut, layout: st.layout, memo: st.memo, track: st.track, arrows: st.arrows, ptrview: st.ptrview, tab: st.tab }, more);
   built = null; marks = new Map();
   forget();
   renderTabs(); loadEditor(); renderBuild(); renderWatches(); save();
   setState("Ready");
 }
 $("new-btn").addEventListener("click", async () => {
-  if (await ask("Start an empty project? The code in all tabs is removed.", "Start empty project")) replaceProject([{ name: "main.c", text: HELLO }]);
+  if (await ask("Start an empty project? The code in all tabs is removed.", "Start empty project")) replaceProject([{ name: CPP ? "main.cpp" : "main.c", text: HELLO }]);
 });
 $("examples").innerHTML = '<option value="">Examples…</option>' + EXAMPLES.map((x) => `<option value="${x.id}">${esc(x.title)}</option>`).join("");
 $("examples").addEventListener("change", async (e) => {
@@ -217,7 +237,8 @@ $("open-in").addEventListener("change", async (e) => {
   st.cur = last;
   renderTabs(); loadEditor(); save();
 });
-$("save-btn").addEventListener("click", () => {
+$("save-btn").addEventListener("click", async () => {
+  if (look.onsave && isCode(file().name)) await formatFile();      // what cannot be formatted is saved as it is
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([file().text], { type: "text/plain" }));
   a.download = file().name;
@@ -234,7 +255,7 @@ function others() {
   try { return JSON.parse(localStorage.getItem(OTHERS)).map(clean).filter(Boolean); } catch (e) { return []; }      // none, not readable, or storage is off
 }
 function setOthers(list, add) {
-  const same = new Set([code({ files: [{ name: "main.c", text: HELLO }] }), ...EXAMPLES.map(code)]);      // nobody misses these
+  const same = new Set([code({ files: [{ name: CPP ? "main.cpp" : "main.c", text: HELLO }] }), ...EXAMPLES.map(code)]);      // nobody misses these
   if (add) list = [...list, add];
   list = list.filter((p) => p.tab !== st.tab && !same.has(code(p)) && same.add(code(p))).slice(-MAX_OTHERS);
   try { if (list.length) localStorage.setItem(OTHERS, JSON.stringify(list)); else localStorage.removeItem(OTHERS); } catch (e) { /* storage full or off: not kept */ }
@@ -283,14 +304,17 @@ async function startTab() {
 
 // ---------- editor ----------
 const HL = /(\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|(?![\s\S])))|("(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?)|(^[ \t]*#[ \t]*[a-z]+)|\b(?:(void|char|short|int|long|float|double|signed|unsigned|const|static|extern|struct|union|enum|typedef|bool|size_t|FILE)|(if|else|for|while|do|switch|case|default|break|continue|return|sizeof|goto))\b|((?:\b0[xX][0-9a-fA-F]+|\b\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+)[uUlLfF]*)/gm;
-function highlight(text) {
+// the words C++ has more than C: coloured in a second go over what HL left plain
+const HLPP = /\b(?:(auto|wchar_t|string|wstring|vector|nullptr_t)|(class|namespace|using|template|typename|public|private|protected|virtual|override|final|new|delete|this|try|catch|throw|operator|friend|constexpr|consteval|noexcept|nullptr|true|false|explicit|mutable|inline|static_cast|dynamic_cast|const_cast|reinterpret_cast|decltype|static_assert|concept|requires|co_await|co_return|co_yield))\b/g;
+const plain = (text, cpp) => (cpp ? text.replace(/[&<>"]|[^&<>"]+/g, (s) => (s.length === 1 ? esc(s) : s.replace(HLPP, (w, t) => `<i class="${t ? "t" : "k"}">${w}</i>`))) : esc(text));
+function highlight(text, cpp = false) {
   let out = "", last = 0, m;
   HL.lastIndex = 0;
   while ((m = HL.exec(text))) {
-    out += esc(text.slice(last, m.index)) + `<i class="${m[1] ? "c" : m[2] ? "s" : m[3] ? "p" : m[4] ? "t" : m[5] ? "k" : "n"}">${esc(m[0])}</i>`;
+    out += plain(text.slice(last, m.index), cpp) + `<i class="${m[1] ? "c" : m[2] ? "s" : m[3] ? "p" : m[4] ? "t" : m[5] ? "k" : "n"}">${esc(m[0])}</i>`;
     last = m.index + m[0].length;
   }
-  return out + esc(text.slice(last));
+  return out + plain(text.slice(last), cpp);
 }
 let opened = "";                 // the text as it was when its tab was opened: as far back as undo goes
 function loadEditor() {
@@ -301,7 +325,7 @@ function loadEditor() {
   $("ed").scrollTop = 0; $("ed").scrollLeft = 0;
 }
 function paint() {
-  $("hl").innerHTML = highlight(file().text) + "\n";
+  $("hl").innerHTML = highlight(file().text, isCppFile(file().name)) + "\n";
   renderMemo();
   renderGutter();
   placeMark();
@@ -420,13 +444,13 @@ let formatting = false;          // the change the editor reports is the Format 
 async function formatFile() {
   const f = file(), ta = $("src"), from = ta.value;
   if (active || working) return;
-  if (!/\.[ch]$/i.test(f.name)) { setState("Format is for .c and .h files", "err"); return; }
+  if (!isCode(f.name)) { setState(`Format is for ${CPP ? "C++ and C" : ".c and .h"} files`, "err"); return; }
   let clang, to;
   setState("Loading the formatter", "wait");
   try { clang = await loadFormatter(); } catch (e) { setState(`The formatter could not be loaded: ${e.message}`, "err"); return; }
   if (active || working) return;          // the download may take a while: a program was started,
   if (file() !== f || ta.value !== from) { setState("Ready"); return; }          // or the user went on to something else
-  try { to = format(clang, from, look.style); } catch (e) { setState(`Not formatted: ${e.message}`, "err"); return; }
+  try { to = format(clang, from, look.style, isCppFile(f.name)); } catch (e) { setState(`Not formatted: ${e.message}`, "err"); return; }
   if (to === from) { setState(`${f.name} is already formatted`); return; }
   const caret = follow(from, to, ta.selectionStart), top = $("ed").scrollTop;
   formatting = true;
@@ -476,6 +500,7 @@ function toTerm(text) {
   rawLog += text;
   if (rawLog.length > 2000000) { const cut = rawLog.length - 1500000; rawLog = rawLog.slice(cut); rawBase += cut; }
   term.write(text);
+  if (bottomOn !== "console") $("tab-console").classList.add("new");
 }
 const handlers = {
   output,
@@ -523,21 +548,22 @@ async function keepDownloads() {
 }
 
 function boot() {
-  const lite = new URLSearchParams(location.search).get("engine") === "lite";
+  const lite = !CPP && new URLSearchParams(location.search).get("engine") === "lite";
   booting = (async () => {
     await keepDownloads();
     if (!lite) {
       // a first visit downloads about 25 MB; on a slow line that takes a while, and there is a quicker way to start
-      const slow = setTimeout(() => notice("The compiler is still downloading (about 25 MB on a first visit). You can wait, or start right away with the small built-in interpreter.", "lite"), 40000);
+      const slow = setTimeout(() => notice(CPP ? "The compiler is still downloading (about 45 MB on a first visit to the C++ page)." : "The compiler is still downloading (about 25 MB on a first visit). You can wait, or start right away with the small built-in interpreter.", CPP ? "" : "lite"), 40000);
       try {
         chip("Starting the compiler…", "boot");
         const { startGcc } = await import("./vm.js");
-        const e = await startGcc(handlers, (stage) => chip(stage + "…", "boot"));
+        const e = await startGcc(handlers, (stage) => chip(stage + "…", "boot"), look.cpus, CPP);
         chip(`GCC ${e.version[0]} · GDB ${e.version[1]}`, "gcc");
-        if ($("notice-do").dataset.do === "lite") $("notice").hidden = true;      // it arrived after all
+        if (CPP || $("notice-do").dataset.do === "lite") $("notice").hidden = true;      // it arrived after all
         return e;
       } catch (err) {
         console.error(err);
+        if (CPP) { notice(`The compiler could not start: ${err.message}. There is no C++ without it.`, err.unsupported ? "" : "reload"); throw err; }
         notice(`The full compiler could not start: ${err.message}. This page now uses its small built-in C interpreter, which runs school-size programs but does not know ${LITE_LIMITS}.`, err.unsupported ? "" : "reload");
       } finally { clearTimeout(slow); }
     }
@@ -554,7 +580,7 @@ function boot() {
 }
 async function getEngine() {
   if (!engine) {
-    setState("Starting the compiler. The first visit downloads about 25 MB, later ones start at once", "wait");
+    setState(`Starting the compiler. The first visit downloads about ${CPP ? 45 : 25} MB, later ones start at once`, "wait");
     await booting;
     if (!engine) setState("The compiler stopped. Reload the page to start it again", "err");       // it started, and was lost since
   }
@@ -573,8 +599,16 @@ async function build() {
   const eng = await getEngine();
   if (!eng) return false;
   setState("Building…", "run");
-  built = await eng.build(st.files, st.flags, st.track);
+  $("newcomer").hidden = true;
+  building = true; refresh();
+  try { built = await eng.build(st.files, st.flags, st.track); } finally { building = false; refresh(); }
   marks = new Map();
+  if (built.cancelled) {
+    built = null;
+    renderBuild(); renderGutter();
+    setState("Build cancelled");
+    return false;
+  }
   for (const d of built.diags) {
     if (d.sev === "note" || !d.file || !(d.line > 0)) continue;
     if (!marks.has(d.file)) marks.set(d.file, new Map());
@@ -607,17 +641,21 @@ $("build").addEventListener("click", (e) => {
 });
 // the console and the build messages share the bottom: tabs of their own, or windows of their own (dock.js)
 let bottomOn = "console";
+const BOTTOM = ["console", "build", "res", "ptrs", "mem"];
+const narrow = matchMedia("(max-width: 820px), (max-height: 480px) and (pointer: coarse)");      // a phone, as in theme.js
+let picked = false;              // on a phone: the person chose a panel in this run, so it is not changed for them
+// on a phone the variables share the place with the console: what is looked at now comes up by itself
+function phoneTab(id) { if (narrow.matches && !picked && ["console", "side"].includes(bottomOn) && bottomOn !== id) showBottom(id); }
 function showBottom(which) {
   bottomOn = which;
-  for (const id of ["console", "build", "res"]) {
-    $(id).hidden = !dock && id !== which;
+  for (const id of [...BOTTOM, "side"]) {
+    $(id).hidden = !dock && id !== which && (id !== "side" || narrow.matches);
     $("tab-" + id).setAttribute("aria-selected", String(id === which));
   }
+  if (which === "console") $("tab-console").classList.remove("new");
   dock?.open(which);
 }
-$("tab-console").addEventListener("click", () => showBottom("console"));
-$("tab-build").addEventListener("click", () => showBottom("build"));
-$("tab-res").addEventListener("click", () => showBottom("res"));
+for (const id of [...BOTTOM, "side"]) $("tab-" + id).addEventListener("click", () => { picked = true; showBottom(id); });
 
 // ---------- console ----------
 // finished lines live in one text node, the line the cursor is on in another: only that one is rewritten
@@ -657,6 +695,7 @@ async function start(mode) {
   if (!(await build())) return;
   outBuf = ""; rawLog = ""; rawBase = 0;
   term.clear();
+  picked = false;
   showBottom("console");
   prevVals = new Map();
   active = true; phase = "running"; waiting = false; stop = null;
@@ -678,18 +717,19 @@ function endSession(text, kind) {
   refresh();
 }
 // what the engine reports about the running program
-let slowStep = 0;
+let slowStep = 0, slowRun = 0;
 function onState(s) {
   if (!active) return;               // a late word from a session that was stopped
-  clearTimeout(slowStep);
+  clearTimeout(slowStep); clearTimeout(slowRun);
   toNow();
   const hex = (n) => `0x${(n >>> 0).toString(16).toUpperCase()}`;
   switch (s.state) {
     case "running":
       phase = "running"; waiting = !!s.waiting; stop = null;
+      slowRun = setTimeout(() => { if (phase === "running") phoneTab("console"); }, 500);      // it prints, or waits for input
       setState(waiting ? "The program waits for input: type it in the console below" : "Running…", waiting ? "wait" : "run");
       // gdb cannot tell that the program waits for input. A step of Visualize that takes this long probably does
-      if (rec) slowStep = setTimeout(() => { if (rec && document.activeElement !== $("watch-in")) $("in").focus({ preventScroll: true }); }, 400);
+      if (rec) slowStep = setTimeout(() => { if (rec && !focused($("watch-in"))) $("in").focus({ preventScroll: true }); }, 400);
       break;
     case "paused":
       phase = "paused"; newStop = true;
@@ -722,7 +762,7 @@ function onState(s) {
   if (stop) stopSays = { text: $("state").textContent, kind: $("state").dataset.kind };
   if (rec && !waiting) setState("Visualize: keeping every step. If the program asks for input, type it below", "run");     // one text for the whole recording; the bar counts the steps
   refresh();
-  if (stop) goTo(stop.file, stop.line);
+  if (stop) { goTo(stop.file, stop.line); if (!rec) phoneTab("side"); }
 }
 // what else is worth knowing at this stop
 function pauseNote(s) {
@@ -734,7 +774,7 @@ function pauseNote(s) {
 // The site's analytics (Umami, /u/m.js in index.html) counts these clicks by name. Where that script is not loaded
 // (a copy of this site, a blocker, offline) there is no window.umami and nothing happens.
 function count(name) {
-  try { self.umami?.track(name, { engine: engine ? engine.name : "starting" }); } catch { /* never in the way of the page */ }
+  try { self.umami?.track(name, { engine: engine ? engine.name : "starting", lang: CPP ? "c++" : "c" }); } catch { /* never in the way of the page */ }
 }
 async function act(a) {
   const always = a === "stop" || a === "bp" || a === "pause";      // these make sense while a start is still under way
@@ -762,7 +802,7 @@ async function act(a) {
         if ((busy || was) && engine) await engine.pause();
         break;
       }
-      case "stop": if (active) { print("\n[stopped]\n"); endSession("Stopped"); } break;
+      case "stop": if (building) engine.cancel?.(); else if (active) { print("\n[stopped]\n"); endSession("Stopped"); } break;
       case "bp": if ($("src") === document.activeElement) toggleBp(countLines($("src").value.slice(0, $("src").selectionStart))); break;
     }
   } catch (e) { fail(e); } finally { if (!always) { working = false; renderHist(); } }      // the bar is off while working
@@ -774,14 +814,14 @@ function refresh() {
   key("out").disabled = !(active && phase === "paused") || rec > 0;
   key("visual").disabled = rec > 0;
   key("pause").disabled = !(busy || rec > 0) || !engine || engine.name !== "gcc";
-  key("stop").disabled = !active;
+  key("stop").disabled = !active && !(building && engine?.cancel);
   $("src").readOnly = active;
   if (active) sug.close();
   document.body.classList.toggle("locked", active);
   wantInput(busy && !!engine && (engine.name !== "lite" || waiting));
   if (busy && waiting) $("in").focus({ preventScroll: true });
   renderTabs();
-  if (!live() && !looking()) { frames = []; vars = { args: [], locals: [] }; watchVals = []; }
+  if (!live() && !looking()) { frames = []; vars = { args: [], locals: [] }; watchVals = []; if (snap) { snap = null; looks.show(null); } }
   renderWatches(); renderStack(); placeMark(); renderHist();
   if (live() && !looking()) inspect();
   if (bpsLater && !rec && live()) { bpsLater = false; pushBreakpoints(); }
@@ -791,10 +831,15 @@ async function inspect() {
   const my = ++epoch, sel = frameSel;
   try {
     // the heap log once per stop: a second check at the same stop would count as the next one
-    const [fr, v, ws, hp] = await Promise.all([engine.stack(), engine.vars(sel), Promise.all(st.watches.map((w) => engine.watch(w, sel))), newStop ? engine.heap().catch(() => null) : null]);
+    const [fr, v, ws, hp, lk] = await Promise.all([engine.stack(), engine.vars(sel), Promise.all(st.watches.map((w) => engine.watch(w, sel))), newStop ? engine.heap().catch(() => null) : null,
+      looks.want() ? engine.look().catch((e) => { console.warn("pointers", e); return null; }) : null]);
     if (my !== epoch || !live() || looking()) return;          // never over a past stop that is on screen
     frames = fr; vars = v; watchVals = ws;
+    const fresh = newStop;
     if (hp) takeHeap(hp);
+    snap = lk;
+    looks.show(snap);
+    if (fresh) looks.stopped();
     renderWatches(); renderStack(); placeMark();
     keep();
   } catch (e) {          // the program moved on under the question: the next stop asks again
@@ -805,14 +850,15 @@ async function inspect() {
 }
 $("keys").addEventListener("click", (e) => { const b = e.target.closest("[data-act]"); if (b && !b.disabled) act(b.dataset.act); });
 const SHORTCUTS = { F8: "debug", "Shift+F8": "stop", F7: "next", "Shift+F7": "step", "Ctrl+F7": "out", F9: "run", "Ctrl+F9": "build", F5: "bp" };
-document.addEventListener("keydown", (e) => {
+document.addEventListener("keydown", onKey);
+function onKey(e) {
   if (e.shiftKey && e.altKey && !e.ctrlKey && !e.metaKey && e.code === "KeyF" && !document.querySelector("dialog[open]")) { e.preventDefault(); formatFile(); return; }
   const a = SHORTCUTS[(e.ctrlKey ? "Ctrl+" : "") + (e.shiftKey ? "Shift+" : "") + e.key];
   if (!a || e.altKey || e.metaKey || document.querySelector("dialog[open]")) return;
   e.preventDefault();
   const b = document.querySelector(`.key[data-act="${a}"]`);
   if (!b || !b.disabled) act(a);
-});
+}
 
 // ---------- watches ----------
 function renderWatches() { $("tree").innerHTML = treeHtml(live() || looking(), vars, watchVals); }
@@ -869,7 +915,7 @@ $("watch-form").addEventListener("submit", (e) => {
 });
 function renderStack() {
   $("stack").innerHTML = frames.length
-    ? frames.map((f, i) => `<li><button class="fr${i === frameSel ? " on" : ""}" data-fr="${i}" title="Show the variables of this function"><b>${esc(f.fn)}</b>(${esc(f.args)})<span>${f.file ? `${esc(f.file)}, line ${f.line}` : "inside the C library"}</span></button></li>`).join("")
+    ? frames.map((f, i) => `<li><button class="fr${i === frameSel ? " on" : ""}" data-fr="${i}" title="Show the variables of this function"><b>${esc(f.fn)}</b>(${esc(f.args)})<span>${f.file ? `${esc(f.file)}, line ${f.line}` : "inside a library"}</span></button></li>`).join("")
     : '<li class="none">Shows which function called which, while the program is paused.</li>';
 }
 $("stack").addEventListener("click", (e) => {
@@ -891,7 +937,8 @@ let unset = null, unsetFor = "", unsetBusy = false;      // gcc's guesses about 
 const resShown = () => $("res").offsetParent !== null;
 const codeKey = () => JSON.stringify([st.files, st.flags]);
 
-function dropHeap() { heapRun++; heap = null; lost = NO_LOST; heapAt = null; renderRes(); }
+let snap = null;                 // what gdb says about the pointers at the moment on screen
+function dropHeap() { snap = null; looks.reset(); heapRun++; heap = null; lost = NO_LOST; heapAt = null; renderRes(); }
 // a new stop: the log as far as the program got, and the check for blocks no pointer reaches
 function takeHeap(h) {
   heap = h;
@@ -911,7 +958,7 @@ function renderRes() {
   if (!resShown()) return;       // drawn when it shows (see the observer below)
   if (engine && engine.name === "lite") { $("res-body").innerHTML = `<p class="hint">The memory tools need the real GCC compiler: the Lite interpreter has no malloc.</p>`; return; }
   let h = "";
-  if (!heap) h += `<p class="hint">${st.track ? "Run or debug the program." : "Tick Track memory, then run or debug the program."} This tab then shows what it got with malloc (calloc, realloc, strdup…) and gave back with free, line by line.</p>`;
+  if (!heap) h += `<p class="hint">${st.track ? "Run or debug the program." : "Tick Track memory, then run or debug the program."} This tab then shows what it got with ${CPP ? "new or malloc and gave back with delete or free" : "malloc (calloc, realloc, strdup…) and gave back with free"}, line by line.</p>`;
   else {
     const n = heapAt ? heapAt.n : heap.events.length, s = heapState(heap.events, n), all = n === heap.events.length ? s : heapState(heap.events);
     const since = heapAt ? heapAt.since : lost.since, ended = !active && !heapAt;
@@ -920,7 +967,7 @@ function renderRes() {
       (heapAt && heapAt.stack != null ? num("Stack in use", bytes(heapAt.stack)) : "") + (ended && heap.rss ? num("Whole program, most at once", bytes(heap.rss * 1024)) : "") + "</dl>";
     if (heap.cut) h += `<p class="hint">The program made more than 200,000 of these calls: only the first 200,000 are counted.</p>`;
     if (heapAt && !heapAt.checked && s.live.size) h += `<p class="hint">Not checked here: which blocks no pointer reaches. That is left out above 2,000 blocks in use, and with several threads.</p>`;
-    if (!all.blocks.length) h += `<p class="hint">This program got no memory with malloc.</p>`;
+    if (!all.blocks.length) h += `<p class="hint">This program got no memory with ${CPP ? "new or " : ""}malloc.</p>`;
     else {
       const nowAt = perLine(s.blocks), rows = [...perLine(all.blocks).values()].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
       h += `<h2>Per line</h2><table class="rt"><thead><tr><th>Line</th><th>Now</th><th>Total</th><th>Calls</th></tr></thead><tbody>` +
@@ -937,7 +984,8 @@ function renderRes() {
     }
   }
   h += `<h2>Values never set <span>gcc thinks so; it can miss some, and be wrong</span></h2>`;
-  if (unsetFor !== codeKey()) h += `<p class="hint">Checked after each Build while this tab is open.</p>`;
+  if (!st.files.some((f) => /\.c$/i.test(f.name))) h += `<p class="hint">gcc can look for these in C files only.</p>`;
+  else if (unsetFor !== codeKey()) h += `<p class="hint">Checked after each Build while this tab is open.</p>`;
   else if (unset === "checking") h += `<p class="hint">Checking…</p>`;
   else if (!unset || !unset.length) h += `<p class="hint">gcc found none.</p>`;
   else h += `<ul class="unset">${unset.map((d) => `<li>${where(d)} ${esc(d.msg.replace(/ \[-W[^\]]+\]$/, ""))}</li>`).join("")}</ul>`;
@@ -957,23 +1005,34 @@ async function checkUnset() {
   renderRes();
 }
 
+// Pointers and Memory (look.js)
+const columns = (line) => [...(line || "")].reduce((c, ch) => (ch === "\t" ? c + 4 - (c % 4) : c + 1), 0);      // tab-size 4, as the editor
+const memoEnd = new Map();       // line -> where its number ends, px
+const looks = lookWindows({
+  $, esc, where, st: () => st, engine: () => engine, live, looking: () => looking(), file, goTo, save, LINE, inspect, say: setState, frame: () => frameSel, tracking: renderRes, charW: () => charW, columns,
+  heap: () => (heap ? heapState(heap.events, heapAt ? heapAt.n : heap.events.length) : null),
+  lineEnd: (line) => memoEnd.get(line) ?? (columns(file().text.split("\n")[line - 1]) + 3) * charW,
+});
 // "now" or "total" at the end of the code lines that got memory
 $("memo-at").addEventListener("change", (e) => { st.memo = e.target.value; save(); renderMemo(); });
 $("track").addEventListener("change", (e) => { st.track = e.target.checked; save(); renderRes(); });
 function renderMemo() {
   const box = $("memo");
-  for (const r of document.querySelectorAll('#memo-at input')) r.checked = r.value === st.memo;
+  for (const r of $("memo-at").querySelectorAll("input")) r.checked = r.value === st.memo;
   $("track").checked = st.track;
-  if (!heap || !st.memo) { box.textContent = ""; return; }
+  memoEnd.clear();
+  if (!heap || !st.memo) { box.textContent = ""; looks.draw(); return; }
   const name = file().name, lines = file().text.split("\n");
   const rows = perLine(heapState(heap.events, st.memo === "now" && heapAt ? heapAt.n : heap.events.length).blocks);
   let html = "";
   for (const r of rows.values()) {
     if (r.file !== name || (st.memo === "now" && !r.now)) continue;
-    const col = [...(lines[r.line - 1] || "")].reduce((c, ch) => (ch === "\t" ? c + 4 - (c % 4) : c + 1), 0);      // tab-size 4, as the editor
-    html += `<span style="top:${(r.line - 1) * LINE}px;left:${(col + 3) * charW}px">${st.memo === "now" ? `${bytes(r.now)} in use` : `${bytes(r.total)}, ${r.calls} call${r.calls === 1 ? "" : "s"}`}</span>`;
+    const col = columns(lines[r.line - 1]);
+    html += `<span data-l="${r.line}" style="top:${(r.line - 1) * LINE}px;left:${(col + 3) * charW}px">${st.memo === "now" ? `${bytes(r.now)} in use` : `${bytes(r.total)}, ${r.calls} call${r.calls === 1 ? "" : "s"}`}</span>`;
   }
   box.innerHTML = html;
+  if (st.arrows) for (const s of box.children) memoEnd.set(+s.dataset.l, s.offsetLeft + s.offsetWidth + 8);
+  looks.draw();
 }
 
 // ---------- looking back ----------
@@ -1000,7 +1059,7 @@ function keep() {
   flushOutput();
   const fn = frames[frameSel]?.fn, all = (nodes) => nodes.map((n) => once(`${fn}/${n.name}`, n));
   const k = { stop, frames, frameSel, vars: { args: all(vars.args), locals: all(vars.locals) }, watches: new Map(st.watches.map((w, i) => [w, once(`${fn}?${w}`, watchVals[i])])),
-    out: rawBase + rawLog.length, text: stopSays.text, kind: stopSays.kind, heap: heapAt };
+    out: rawBase + rawLog.length, text: stopSays.text, kind: stopSays.kind, heap: heapAt, snap };
   const added = newStop || !hist.length;
   if (added) hist.push(k); else hist[hist.length - 1] = k;
   newStop = false;
@@ -1017,7 +1076,9 @@ function keep() {
 function bring(k, prev, upto) {
   ({ stop, frames, frameSel, vars } = k);
   heapAt = k.heap || null;
+  snap = k.snap || null;
   renderRes();
+  looks.show(snap);
   watchVals = st.watches.map((w) => k.watches.get(w));       // a watch added later has no value back then
   prevVals = valsOf(prev);
   renderWatches(); renderStack(); placeMark();
@@ -1042,7 +1103,8 @@ function toNow() {
     if (st.watches.some((w) => !k.watches.has(w))) inspect();          // added while looking back: it has a value now
   } else {
     stop = null; frames = []; frameSel = 0; vars = { args: [], locals: [] }; watchVals = []; prevVals = new Map();
-    heapAt = null;
+    heapAt = null; snap = null;
+    looks.show(null);
     renderWatches(); renderStack(); placeMark(); renderRes(); drawConsole(rawBase + rawLog.length);
   }
   renderHist();
@@ -1119,7 +1181,6 @@ $("gut-grip").addEventListener("click", (e) => e.stopPropagation());      // not
 
 // ---------- windows: on a wide screen Dockview places them (dock.js); below 821 px the page is one column ----------
 let dock = null;
-const wide = matchMedia("(min-width: 821px)");
 // An element that moves in the page loses the focus (on a slow line somebody may be typing already), and a text field
 // its undo, also with moveBefore(). What was typed until then becomes one step that can be undone.
 // A frame later: Dockview shows the code only then.
@@ -1137,24 +1198,24 @@ function afterMove(typing) {
 }
 async function windows() {
   try {
-    if (wide.matches && !dock) {
+    if (!narrow.matches && !dock) {
       if (!self["dockview-core"]) await loadScript(new URL("./dockview-core.min.js", import.meta.url).href);
-      if (!wide.matches || dock) return;          // the window changed size meanwhile
+      if (narrow.matches || dock) return;          // the window changed size meanwhile
       const typing = document.activeElement;
       document.body.classList.add("docked");      // first: Dockview measures its box
-      dock = startDock(self["dockview-core"], $("dock"), $("shelf"), st.layout, st.bottom, (l) => { st.layout = l; save(); });
+      dock = startDock(self["dockview-core"], $("dock"), $("shelf"), st.layout, st.bottom, (l) => { st.layout = l; save(); }, newWindow);
       showBottom(bottomOn);
       dock.title("build", $("tab-build").textContent);
       afterMove(typing);
-    } else if (!wide.matches && dock) {
+    } else if (narrow.matches && dock) {
       const typing = document.activeElement;
       dock.end();
       dock = null;
       document.body.classList.remove("docked");
       // back where index.html has them
       $("app").prepend(document.querySelector(".editor-pane"));
-      document.querySelector(".side").append($("watch-panel"), $("stack-panel"));
-      document.querySelector(".bottom").append($("console"), $("build"), $("res"));
+      $("side").append($("watch-panel"), $("stack-panel"));
+      document.querySelector(".bottom").append(...BOTTOM.map($));
       showBottom(bottomOn);
       afterMove(typing);
     }
@@ -1163,12 +1224,56 @@ async function windows() {
     if (!dock) document.body.classList.remove("docked");
   }
   $("wins-btn").hidden = !dock;
+  // a phone has the variables as one of the panels below the code; a wide screen without Dockview beside it
+  if (!narrow.matches) { if (bottomOn === "side") bottomOn = "console"; $("app").insertBefore($("side"), $("split")); } else document.querySelector(".bottom").append($("side"));
+  showBottom(bottomOn);
+  setFont();              // the letters of the code are bigger on a phone
 }
-wide.addEventListener("change", windows);
+narrow.addEventListener("change", windows);
+// the keyboard of a phone: the page is as high as what is left, and the code gets all of it while somebody types there
+const coarse = matchMedia("(pointer: coarse)"), vv = self.visualViewport;
+let tallest = 0, across = 0;
+function keyboard() {
+  if (!vv) return;
+  if (across !== innerWidth) { across = innerWidth; tallest = 0; }
+  tallest = Math.max(tallest, vv.height);
+  const up = narrow.matches && coarse.matches && vv.scale < 1.05 && vv.height < tallest * 0.8;
+  document.documentElement.style.setProperty("--vh", up ? `${vv.height}px` : "");
+  document.body.classList.toggle("typing", up && focused($("src")) && !$("src").readOnly);
+  if (up) { scrollTo(0, 0); if (focused($("src"))) followCaret(); }
+}
+vv?.addEventListener("resize", keyboard);
+for (const type of ["focus", "blur"]) $("src").addEventListener(type, () => setTimeout(keyboard, 50));
+$("syms").innerHTML = ["Tab", "{", "}", "(", ")", "[", "]", ";", "\"", "'", "#", "<", ">", "=", "+", "-", "*", "/", "%", "&", "|", "!", "\\", "_", "←", "→"].map((s) => `<button type="button" tabindex="-1"${{ Tab: ' aria-label="Indent"', "←": ' aria-label="Left"', "→": ' aria-label="Right"' }[s] || ""}>${esc(s)}</button>`).join("");
+$("syms").addEventListener("pointerdown", (e) => e.preventDefault());      // the keyboard stays up
+$("syms").addEventListener("click", (e) => {
+  const b = e.target.closest("button"), ta = $("src");
+  if (!b) return;
+  const s = b.textContent, d = { "←": -1, "→": 1 }[s];
+  if (d) { const p = Math.max(0, (d < 0 ? ta.selectionStart : ta.selectionEnd) + d); ta.setSelectionRange(p, p); followCaret(); }
+  else typeText(s === "Tab" ? "    " : s);
+});
+// a window went into a browser window of its own: the looks of this page and the debugger's keys go with it
+const outside = new Set();
+const dress = (w) => { const d = w.document; for (const [to, from] of [[d.documentElement, document.documentElement], [d.body, document.body]]) for (const { name, value } of from.attributes) to.setAttribute(name, value); d.documentElement.classList.remove("phone"); };
+function newWindow(w) {
+  dress(w);
+  w.document.body.classList.add("outside");
+  w.document.title = document.title;
+  w.document.addEventListener("keydown", onKey);
+  outside.add(w);
+}
+new MutationObserver(() => { for (const w of outside) if (w.closed) outside.delete(w); else { dress(w); w.document.body.classList.add("outside"); } }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "style"] });
 $("wins-btn").addEventListener("click", () => {
   $("wins-list").innerHTML = '<legend>Show</legend>' + Object.entries(TITLES).filter(([id]) => id !== "editor").map(([id, t]) =>
-    `<label><input type="checkbox" data-win="${id}"${dock.isOpen(id) ? " checked" : ""}> ${esc(t)}</label>`).join("");
+    `<span><label><input type="checkbox" data-win="${id}"${dock.isOpen(id) ? " checked" : ""}> ${esc(t)}</label><button type="button" class="text" data-pop="${id}" aria-label="${esc(t)}: in a browser window of its own" title="In a browser window of its own">↗</button></span>`).join("");
   $("wins").showModal();
+});
+$("wins-list").addEventListener("click", async (e) => {
+  const id = e.target.dataset.pop;
+  if (!dock || !id) return;
+  const ok = await dock.pop(id).catch(() => false);
+  if (ok) $("wins").close(); else setState("The browser blocked the new window. Allow pop-ups for this page, then try again", "err");
 });
 $("wins-list").addEventListener("change", (e) => {
   const id = e.target.dataset.win;
@@ -1181,21 +1286,41 @@ $("wins-reset").addEventListener("click", () => { dock?.reset(); $("wins").close
 $("help-btn").addEventListener("click", () => $("help").showModal());
 $("engine").addEventListener("click", () => $("help").showModal());
 $("limits").textContent = LITE_LIMITS;
-$("opts-btn").addEventListener("click", () => { $("flags").value = st.flags; for (const id of ["font", "style"]) $(id).value = look[id]; $("opts").returnValue = ""; $("opts").showModal(); });
+// the fonts this computer has: one it lacks is drawn in the fallback, whatever that is
+function listFonts() {
+  const c = document.createElement("canvas").getContext("2d");
+  const width = (family) => { c.font = "40px " + family; return c.measureText("mmmmwwlli10O").width; };
+  const has = (f) => ["serif", "sans-serif"].some((d) => width(`"${f}", ${d}`) !== width(d));
+  for (const f of Object.keys(FONTS)) if (f !== "vscode" && (has(f) || look.font === f)) $("font").add(new Option(f, f));
+}
+$("opts-btn").addEventListener("click", () => {
+  if ($("font").length < 3) listFonts();
+  $("flags").value = st.flags;
+  $("lang").value = CPP ? "cpp" : "c";
+  for (const id of ["font", "style", "cpus"]) $(id).value = look[id];
+  $("onsave").checked = look.onsave;
+  $("opts").returnValue = "";
+  $("opts").showModal();
+});
 $("opts-cancel").addEventListener("click", () => $("opts").close());          // not a submit button: Enter would press it instead of Save
 $("flags-default").addEventListener("click", () => { $("flags").value = DEFAULT_FLAGS; });
 $("opts").addEventListener("close", () => {
   if ($("opts").returnValue !== "save") return;
-  const flags = $("flags").value.trim(), changed = flags !== st.flags;
+  const flags = $("flags").value.trim(), changed = flags !== st.flags, cpus = +$("cpus").value;
   st.flags = flags;
   for (const id of ["font", "style"]) look[id] = $(id).value;
+  look.onsave = $("onsave").checked;
+  const restart = cpus !== look.cpus && engine?.name !== "lite";
+  look.cpus = cpus;
   try { localStorage.setItem("cc.options", JSON.stringify(look)); } catch (e) { /* storage full or off: they hold for this visit */ }
   setFont(); save();
+  if (($("lang").value === "cpp") !== CPP) { saveNow().then(() => { location.href = CPP ? "/" : "/cpp/"; }); return; }
+  if (restart) { saveNow().then(() => location.reload()); return; }      // the cores are there from the start or not at all
   setState("Options saved" + (changed ? ". The gcc options are used from the next Build" : ""));
 });
 // the width of a character is what followCaret() counts in, so it is measured again with every font
 function setFont() {
-  document.documentElement.dataset.font = look.font;
+  document.documentElement.style.setProperty("--mono", FONTS[look.font] || "");      // "": the standard one of style.css
   const probe = document.createElement("span");
   probe.textContent = "M".repeat(40);
   probe.style.cssText = "position:absolute;visibility:hidden;white-space:pre";
@@ -1210,21 +1335,24 @@ async function keepAll(say) {
   try {
     const sw = navigator.serviceWorker && navigator.serviceWorker.controller;
     if (!sw) { say("This browser does not keep files for this page (a private window, or storage is switched off)."); return false; }
-    const { IMAGE } = await import("./build.js");
-    const size = +/\/(\d+)$/.exec((await fetch(IMAGE, { headers: { Range: "bytes=0-0" } })).headers.get("Content-Range") || "")?.[1];
+    const { IMAGE, CPP_IMAGE } = await import("./build.js");
     await fetch(new URL("./cc-lite.js", import.meta.url)).catch(() => {});       // the fallback engine, for a browser that needs it
     await loadFormatter().catch(() => {});
-    await new Promise((ok, bad) => {
-      const on = (e) => {
-        const m = e.data || {};
-        if (m.type !== "keep-all") return;
-        if (m.error) { navigator.serviceWorker.removeEventListener("message", on); bad(new Error(m.error)); }
-        else if (m.finished) { navigator.serviceWorker.removeEventListener("message", on); ok(); }
-        else say(`Downloading: ${Math.round(m.done / m.of * 100)} %`);
-      };
-      navigator.serviceWorker.addEventListener("message", on);
-      sw.postMessage({ type: "keep-all", path: IMAGE, size });
-    });
+    await fetch("/popout.html").catch(() => {});
+    for (const [path, what] of CPP ? [[IMAGE, ", part 1 of 2"], [CPP_IMAGE, ", part 2 of 2"]] : [[IMAGE, ""]]) {
+      const size = +/\/(\d+)$/.exec((await fetch(path, { headers: { Range: "bytes=0-0" } })).headers.get("Content-Range") || "")?.[1];
+      await new Promise((ok, bad) => {
+        const on = (e) => {
+          const m = e.data || {};
+          if (m.type !== "keep-all") return;
+          if (m.error) { navigator.serviceWorker.removeEventListener("message", on); bad(new Error(m.error)); }
+          else if (m.finished) { navigator.serviceWorker.removeEventListener("message", on); ok(); }
+          else say(`Downloading${what}: ${Math.round(m.done / m.of * 100)} %`);
+        };
+        navigator.serviceWorker.addEventListener("message", on);
+        sw.postMessage({ type: "keep-all", path, size });
+      });
+    }
     say("Done. This page now opens and works in this browser without internet.");
     return true;
   } catch (e) { say(`That did not work: ${e.message}. Try again with a working connection.`); return false; }
@@ -1235,6 +1363,9 @@ $("offline-btn").addEventListener("click", async () => {
 });
 
 // ---------- start ----------
+// a first visit to the C page is told once that there is a C++ page
+try { $("newcomer").hidden = CPP || !!localStorage.getItem("cc.v1") || !!localStorage.getItem("cc.cpp.v1"); } catch (e) { /* storage off: no hint */ }
+$("newcomer-x").addEventListener("click", () => { $("newcomer").hidden = true; save(); });
 setFont();
 setBottom(st.bottom);
 setGut(st.gut);

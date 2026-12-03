@@ -8,7 +8,7 @@
     "get-image": "node tools/get-image.mjs",
     "image": "node image/build.mjs",
     "build": "node build.mjs",
-    "test": "node --test tests/mi.test.mjs tests/term.test.mjs tests/md.test.mjs tests/format.test.mjs tests/heap.test.mjs tests/complete.test.mjs tests/engine-gcc.test.mjs"
+    "test": "node --test tests/mi.test.mjs tests/term.test.mjs tests/md.test.mjs tests/format.test.mjs tests/heap.test.mjs tests/pointers.test.mjs tests/complete.test.mjs tests/engine-gcc.test.mjs tests/engine-cpp.test.mjs"
   },
   "dependencies": {
     "@wasm-fmt/clang-format": "23.1.1",

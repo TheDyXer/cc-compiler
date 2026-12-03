@@ -2,7 +2,7 @@
 // Includes stay in their order, comments and strings stay in one piece.
 const KEEP = "SortIncludes: Never, ReflowComments: Never, BreakStringLiterals: false";
 // the two school styles: four spaces, and a long line stays one line, as in Code::Blocks
-const SCHOOL = `IndentWidth: 4, ColumnLimit: 0, AllowShortFunctionsOnASingleLine: None, AllowShortEnumsOnASingleLine: false, Cpp11BracedListStyle: false, ${KEEP}`;
+const SCHOOL = `IndentWidth: 4, AccessModifierOffset: -4, ColumnLimit: 0, AllowShortFunctionsOnASingleLine: None, AllowShortEnumsOnASingleLine: false, Cpp11BracedListStyle: false, ${KEEP}`;
 export const STYLES = {
   allman: `{BasedOnStyle: LLVM, BreakBeforeBraces: Allman, ${SCHOOL}}`,
   knr: `{BasedOnStyle: LLVM, BreakBeforeBraces: Linux, ${SCHOOL}}`,
@@ -38,9 +38,9 @@ export function load() {
   return loading;
 }
 
-// always "main.c": clang-format reads a .h file as C++, where `class` and `new` are not names
-export function format(clang, text, style) {
-  const out = clang.format(text, "main.c", STYLES[style]);
+// "main.c" also for a .h file of a C project: clang-format reads that as C++, where `class` and `new` are not names
+export function format(clang, text, style, cpp = false) {
+  const out = clang.format(text, cpp ? "main.cpp" : "main.c", STYLES[style]);
   if (!sameCode(text, out)) throw new Error("it would change more than the spacing");
   return out;
 }

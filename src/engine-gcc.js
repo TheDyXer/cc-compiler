@@ -2,16 +2,19 @@
 // Nothing here touches the page, so the same file runs under Node for the tests.
 //
 // Engine contract (the lite engine has the same one):
-//   build(files) -> { ok, diags: [{ file, line, col, sev, msg }], log }
+//   build(files) -> { ok, diags: [{ file, line, col, sev, msg }], log, cancelled }      cancel() ends a build early
 //   start(mode, bps)   mode: "run" | "continue" (debug to the first breakpoint) | "step" (debug, stop at main)
 //   resume(mode)       "continue" | "next" | "step" | "out"
 //   pause(), stop(), input(text), eof(), setBreakpoints(bps)
 //   stack() -> [{ fn, args, file, line }]      vars(i) -> { args, locals }      watch(text, i) -> node
 //   heap() -> { events, cut, lost, stack, rss } | null    what a program built with tracking got from malloc and gave back
+//   look() -> snapshot | null        every pointer in scope and the variables and blocks around them (gdb-look.js)
+//   place(text, i) -> address      memory(addr, n) -> bytes, null where there is nothing      poke(addr, bytes)      maps() -> [{ from, to, perm, name }]
 //   check(files, name, text, flags, pre) -> { out, err } | null        gcc's messages about a text that is not built (complete.js)
 //   unset(files, flags) -> diags | null        what gcc thinks may be used before it is set
 //   on.output(text), on.state({ state: "running" | "paused" | "exited" | "error", ... })
 import { parseMi, miQuote } from "./mi.js";
+import { LOOK_PY_SOURCE } from "./gdb-look.js";
 
 export const PROJECT = "/home/user/project";
 const BIN = "/tmp/prog";
@@ -20,6 +23,8 @@ const BIN = "/tmp/prog";
 //   -fpermissive    `main()` without a type, a call without a declaration: warnings, as they were before gcc 14
 //   -fsigned-char   plain char is unsigned on arm64 and signed on a PC; `char c = getchar(); c != EOF` would never end
 export const DEFAULT_FLAGS = "-Wall -std=gnu17 -fpermissive -fsigned-char";
+const END_BUILD = 'for d in /proc/[0-9]*; do [ "$(readlink $d/cwd 2>/dev/null)" = "$0" ] && case "$(cat $d/comm 2>/dev/null)" in gcc|g++|cc1|cc1plus|collect2|as|ld) kill -9 ${d#/proc/};; esac; done; true';
+export const DEFAULT_CPP_FLAGS = "-Wall -std=gnu++17 -fsigned-char";
 // for check(): every message, errors only, in gcc's plain form, at the place where a macro is used
 const CHECK = "/tmp/.cc-check", CHECK_FLAGS = ["-w", "-Wno-fatal-errors", "-fmax-errors=0", "-fdiagnostics-plain-output", "-ftrack-macro-expansion=0"];
 const FIXED_FLAGS = ["-g", "-O0", "-fdiagnostics-color=never"];
@@ -37,6 +42,7 @@ const SHIM_SOURCE = "#include <stdio.h>\n__attribute__((constructor)) static voi
 // into a file mapping that outlives a crash and can be read while the program is paused (heap() below; src/heap.js says
 // what it means). Op 1: a block of `size` bytes at `addr`; op 2: `addr` given back; pc: where in the program the call returns to.
 const HEAP = "/tmp/.cc-heap.o", HEAP_LOG = "/tmp/.cc-heap", CAP = 200000;
+const LOOK_MAX = 60;                 // blocks whose insides look() reads
 const LIVE_MAX = 2000;               // above this many blocks in use a stop does not look for the ones no pointer reaches
 const WRAP = "/tmp/.cc-wrap";        // the linker options that send these calls through the tracker, as a response file
 const WRAPPED = ["malloc", "calloc", "realloc", "free", "strdup", "strndup", "aligned_alloc", "reallocarray", "getline", "asprintf"];
@@ -72,7 +78,7 @@ __attribute__((constructor(101))) static void cc_start(void) {
   close(fd);
 }
 __attribute__((destructor)) static void cc_end(void) { struct rusage u; if (__cc_heap && !getrusage(RUSAGE_SELF, &u)) __cc_heap->rss = u.ru_maxrss; }
-static void put(int op, void *a, size_t s, void *pc) {
+void __cc_put(int op, void *a, size_t s, void *pc) {
   if (!__cc_heap) return;
   uint64_t i = __atomic_fetch_add(&__cc_heap->n, 1, __ATOMIC_RELAXED);
   if (i < ${CAP}) __cc_heap->e[i] = (struct cc_ev){ op, (uint64_t)a, s, (uint64_t)pc };
@@ -81,14 +87,14 @@ static void put(int op, void *a, size_t s, void *pc) {
 void *__real_malloc(size_t); void *__real_calloc(size_t, size_t); void *__real_realloc(void *, size_t); void __real_free(void *);
 char *__real_strdup(const char *); char *__real_strndup(const char *, size_t); void *__real_aligned_alloc(size_t, size_t);
 void *__real_reallocarray(void *, size_t, size_t); ssize_t __real_getline(char **, size_t *, FILE *);
-void *__wrap_malloc(size_t n) { void *p = __real_malloc(n); if (p) put(1, p, n, PC); return p; }
-void *__wrap_calloc(size_t a, size_t b) { void *p = __real_calloc(a, b); if (p) put(1, p, a * b, PC); return p; }
-void *__wrap_realloc(void *q, size_t n) { void *p = __real_realloc(q, n); if (p) { if (q) put(2, q, 0, PC); put(1, p, n, PC); } return p; }
-void __wrap_free(void *p) { if (p) put(2, p, 0, PC); __real_free(p); }
-char *__wrap_strdup(const char *s) { char *p = __real_strdup(s); if (p) put(1, p, strlen(p) + 1, PC); return p; }
-char *__wrap_strndup(const char *s, size_t n) { char *p = __real_strndup(s, n); if (p) put(1, p, strlen(p) + 1, PC); return p; }
-void *__wrap_aligned_alloc(size_t a, size_t n) { void *p = __real_aligned_alloc(a, n); if (p) put(1, p, n, PC); return p; }
-void *__wrap_reallocarray(void *q, size_t a, size_t b) { void *p = __real_reallocarray(q, a, b); if (p) { if (q) put(2, q, 0, PC); put(1, p, a * b, PC); } return p; }
+void *__wrap_malloc(size_t n) { void *p = __real_malloc(n); if (p) __cc_put(1, p, n, PC); return p; }
+void *__wrap_calloc(size_t a, size_t b) { void *p = __real_calloc(a, b); if (p) __cc_put(1, p, a * b, PC); return p; }
+void *__wrap_realloc(void *q, size_t n) { void *p = __real_realloc(q, n); if (p) { if (q) __cc_put(2, q, 0, PC); __cc_put(1, p, n, PC); } return p; }
+void __wrap_free(void *p) { if (p) __cc_put(2, p, 0, PC); __real_free(p); }
+char *__wrap_strdup(const char *s) { char *p = __real_strdup(s); if (p) __cc_put(1, p, strlen(p) + 1, PC); return p; }
+char *__wrap_strndup(const char *s, size_t n) { char *p = __real_strndup(s, n); if (p) __cc_put(1, p, strlen(p) + 1, PC); return p; }
+void *__wrap_aligned_alloc(size_t a, size_t n) { void *p = __real_aligned_alloc(a, n); if (p) __cc_put(1, p, n, PC); return p; }
+void *__wrap_reallocarray(void *q, size_t a, size_t b) { void *p = __real_reallocarray(q, a, b); if (p) { if (q) __cc_put(2, q, 0, PC); __cc_put(1, p, a * b, PC); } return p; }
 /* a program may have a getline of its own (K&R's, with other arguments): then they go to it untouched. RTLD_NEXT,
    because RTLD_DEFAULT finds that one: the linker exports what a library has too */
 ssize_t __wrap_getline(char **s, size_t *n, FILE *f) {
@@ -97,15 +103,69 @@ ssize_t __wrap_getline(char **s, size_t *n, FILE *f) {
   if (own) return __real_getline(s, n, f);
   char *q = *s; size_t m = *n;
   ssize_t r = __real_getline(s, n, f);
-  if (*s != q || *n != m) { if (q) put(2, q, 0, PC); if (*s) put(1, *s, *n, PC); }
+  if (*s != q || *n != m) { if (q) __cc_put(2, q, 0, PC); if (*s) __cc_put(1, *s, *n, PC); }
   return r;
 }
 int __wrap_asprintf(char **s, const char *fmt, ...) {
   va_list ap; va_start(ap, fmt); int r = vasprintf(s, fmt, ap); va_end(ap);
-  if (r >= 0) put(1, *s, r + 1, PC);
+  if (r >= 0) __cc_put(1, *s, r + 1, PC);
   return r;
 }
 `;
+// For a C++ program: new and delete, weak so a program's own win. They are the ones libstdc++.so calls too: a string it
+// makes and a string it takes away are both in the log. They go on to the library's own (the next ones after the
+// program), all forms to the plain one, as the library's do. Where the program has its own plain form, the others go
+// to the library's, which call that.
+const HEAP_CPP = "/tmp/.cc-heap-cpp.o";
+const HEAP_CPP_SOURCE = `#define _GNU_SOURCE
+#include <stddef.h>
+#include <dlfcn.h>
+#define PC __builtin_return_address(0)
+#define WEAK __attribute__((weak))
+#define NEXT(type, args, name) ({ static type (*f) args; if (!f) f = (type (*) args)dlsym(RTLD_NEXT, name); f; })
+void __cc_put(int op, void *a, size_t s, void *pc);
+static void *log_new(void *p, size_t n, void *pc) { if (p) __cc_put(1, p, n, pc); return p; }
+static void log_del(void *p, void *pc) { if (p) __cc_put(2, p, 0, pc); }
+void *__cc_new(size_t n) { return log_new(NEXT(void *, (size_t), "_Znwm")(n), n, PC); }
+void __cc_del(void *p) { log_del(p, PC); NEXT(void, (void *), "_ZdlPv")(p); }
+void *_Znwm(size_t n) __attribute__((weak, alias("__cc_new")));
+void _ZdlPv(void *p) __attribute__((weak, alias("__cc_del")));
+WEAK void *_Znam(size_t n) { return _Znwm == __cc_new ? log_new(NEXT(void *, (size_t), "_Znwm")(n), n, PC) : NEXT(void *, (size_t), "_Znam")(n); }
+WEAK void *_ZnwmRKSt9nothrow_t(size_t n, const void *t) { return _Znwm == __cc_new ? log_new(NEXT(void *, (size_t), "malloc")(n ? n : 1), n, PC) : NEXT(void *, (size_t, const void *), "_ZnwmRKSt9nothrow_t")(n, t); }
+WEAK void *_ZnamRKSt9nothrow_t(size_t n, const void *t) { return _Znwm == __cc_new ? log_new(NEXT(void *, (size_t), "malloc")(n ? n : 1), n, PC) : NEXT(void *, (size_t, const void *), "_ZnamRKSt9nothrow_t")(n, t); }
+#define DEL(name, args, call) WEAK void name args { if (_ZdlPv == __cc_del) { log_del(p, PC); NEXT(void, (void *), "_ZdlPv")(p); } else NEXT(void, args, #name) call; }
+DEL(_ZdaPv, (void *p), (p))
+DEL(_ZdlPvm, (void *p, size_t n), (p, n))
+DEL(_ZdaPvm, (void *p, size_t n), (p, n))
+`;
+// The C++ part of gcc is on a disk of its own (image/cpp.mjs), /dev/wdb; here it gets to its places. As root, once per boot
+const CPP_SETUP = `mkdir -p /opt/cpp && mount -t erofs -o ro /dev/wdb /opt/cpp && cd /opt/cpp && mkdir -p /usr/include/c++ && mount --bind usr/include/c++ /usr/include/c++ &&
+cp /opt/cpp/usr/bin/g++ /usr/bin/g++ && for f in usr/libexec/gcc/*/*/cc1plus usr/lib/*.a; do [ -e "/$f" ] || ln -s "/opt/cpp/$f" "/$f"; done && ln -sf libstdc++.so.6 /usr/lib/libstdc++.so`;
+// for gdb in a C++ program: the library's values as people know them (a vector as its elements), and Step into stays out of its headers
+const CPP_GDB = ['python import sys; sys.path.insert(0, "/usr/share/gcc-" + __import__("os").listdir("/usr/lib/gcc/aarch64-alpine-linux-musl")[0] + "/python")',
+  "python from libstdcxx.v6 import register_libstdcxx_printers; register_libstdcxx_printers(None)",
+  ...["/usr/include/c++/*/*", "/usr/include/c++/*/*/*", "/usr/include/c++/*/*/*/*"].map((g) => `skip -gfi ${g}`)];
+const PCH = "/tmp/.cc-pch", PCH_KEEP = 3;      // the programs' headers, compiled once; each is 30 to 140 MB of the guest's memory
+// The ones the disk brings ready-made, for the default options
+export const READY = ["iostream", "string"], READY_DIR = "usr/share/cc-pch";
+// gcc's options for one file: ours, then the user's; a -std for the other language is left out, as it means nothing there
+export const optionsFor = (name, flags) => [...FIXED_FLAGS, ...flags.split(/\s+/).filter((f) => f && !(isCpp(name) ? /^-std=(c|gnu|iso9899:)\d/ : /^-std=(c|gnu)\+\+/).test(f))];
+const isC = (n) => /\.c$/i.test(n), isCpp = (n) => /\.(cpp|cc|cxx|c\+\+)$/i.test(n);
+/** The #include <...> lines a program begins with (only comments before and between them), as they are. A project's own
+ *  header is looked into the same way, its include guard skipped; what comes after it stays out: it may depend on it. */
+export function leadingIncludes(text, files = [], depth = 0) {
+  const gap = "(?:\\s|\\/\\/[^\\n]*(?:\\n|$)|\\/\\*(?:[^*]|\\*(?!\\/))*\\*\\/)*", one = new RegExp(`^${gap}#[ \\t]*include[ \\t]*(<[^>\\n]+>|"[^"\\n]+")[ \\t]*(?=\\r?\\n|\\/\\/|\\/\\*|$)`), out = [];
+  if (depth) text = text.replace(new RegExp(`^${gap}#[ \\t]*(?:pragma[ \\t]+once\\b|ifndef[ \\t]+(\\w+)[^\\n]*\\n${gap}#[ \\t]*define[ \\t]+\\1[ \\t]*(?=\\r?\\n))`), "");
+  for (let m; (m = one.exec(text)); text = text.slice(m[0].length)) {
+    if (m[1][0] === "<") { out.push(`#include ${m[1]}`); continue; }
+    const own = files.find((f) => f.name === m[1].slice(1, -1));
+    if (own && depth < 4) out.push(...leadingIncludes(own.text, files, depth + 1));
+    break;
+  }
+  return out;
+}
+// whether a file's object depends on nothing but the project's texts: every quoted include is one of the headers, no clock
+const pure = (files) => files.every((f) => !/__(DATE|TIME|TIMESTAMP)__|#\s*embed\b/.test(f.text) && [...f.text.matchAll(/^[ \t]*#[ \t]*include[ \t]*"([^"\n]+)"/gm)].every((m) => !isC(m[1]) && !isCpp(m[1]) && files.some((g) => g.name === m[1])));
 // The log in one read after the program ended: the header (count, load address, process peak) and the events
 const READ_LOG = `n=$(od -A n -t u8 -N 8 "$0" | tr -d " "); [ "$n" -gt ${CAP} ] && n=${CAP}; head -c $((32 + 32 * n)) "$0"`;
 // gdb's side while the program is paused: -cc-heap FROM MAX gives the events from FROM on as "op addr size file line"
@@ -114,7 +174,7 @@ const READ_LOG = `n=$(od -A n -t u8 -N 8 "$0" | tr -d " "); [ "$n" -gt ${CAP} ] 
 // variables in scope in each frame up to main, the registers an unfinished expression keeps its values in, and the
 // program's own .data and .bss: the whole stack or the whole writable page gave wrong answers (docs/plans).
 // No imports: each module is a file the visitor would have to download.
-const HEAP_PY = "/tmp/.cc-heap.py";
+const HEAP_PY = "/tmp/.cc-heap.py", LOOK_PY = "/tmp/.cc-look.py";
 const HEAP_PY_SOURCE = `import gdb
 class Heap(gdb.MICommand):
     def __init__(self):
@@ -234,7 +294,7 @@ class Heap(gdb.MICommand):
             b = todo.pop()
             words(b, b + live[b])
         return ["%x" % b for b in starts if b not in seen]
-Heap()
+heap = Heap()
 `;
 
 const short = (path) => (path.startsWith(PROJECT + "/") ? path.slice(PROJECT.length + 1) : path);
@@ -242,14 +302,23 @@ const short = (path) => (path.startsWith(PROJECT + "/") ? path.slice(PROJECT.len
 /** gcc's and ld's messages -> the list under "Build messages". */
 export function parseDiagnostics(text, failed) {
   const diags = [];
+  let from = null;      // C++: the project's line that made gcc look into a library header
   for (const line of text.split("\n")) {
+    if (/^\S+: (In|At) /.test(line)) from = null;
+    // main.cpp:10:14:   required from here
+    let m = /^([^\s:/][^:]*):(\d+):(\d+):\s+required from /.exec(line);
+    if (m) { from = { file: m[1], line: +m[2], col: +m[3] }; continue; }
     // main.c:5:12: error: expected ';' before 'return'
-    let m = /^([^\s:][^:]*):(\d+):(?:(\d+):)? (fatal error|error|warning|note): (.*)$/.exec(line);
-    if (m) { diags.push({ file: short(m[1]), line: +m[2], col: +m[3] || 0, sev: m[4] === "fatal error" ? "error" : m[4], msg: m[5] }); continue; }
+    m = /^([^\s:][^:]*):(\d+):(?:(\d+):)? (fatal error|error|warning|note): (.*)$/.exec(line);
+    if (m) {
+      const at = m[1].startsWith("/usr/") && m[4] !== "note" && from ? from : { file: short(m[1]), line: +m[2], col: +m[3] || 0 };
+      diags.push({ ...at, sev: m[4] === "fatal error" ? "error" : m[4], msg: m[5] });
+      continue;
+    }
     // .../ld: /home/user/project/main.c:5:(.text+0x18): undefined reference to `foo'   (ld knows the line thanks to -g)
     m = /^(?:\S*\bld: )?([^\s:][^:]*):(\d+):\([^)]*\): (.*)$/.exec(line);
     if (m) { diags.push({ file: short(m[1]), line: +m[2], col: 0, sev: "error", msg: m[3] }); continue; }
-    m = /^(?:\S*\bld: )?[^\s:][^:]*\.o:\([^)]*\): (.*)$/.exec(line) || /^(?:\S*\bld|collect2|gcc|cc1): (?:fatal error: |error: )?(.*)$/.exec(line);
+    m = /^(?:\S*\bld: )?[^\s:][^:]*\.o:\([^)]*\): (.*)$/.exec(line) || /^(?:\S*\bld|collect2|gcc|cc1|g\+\+|cc1plus): (?:fatal error: |error: )?(.*)$/.exec(line);
     if (m && !/ld returned \d+ exit status|in function /.test(m[1])) diags.push({ file: "", line: 0, col: 0, sev: "error", msg: m[1] });
   }
   if (failed && !diags.some((d) => d.sev === "error")) diags.push({ file: "", line: 0, col: 0, sev: "error", msg: text.trim().split("\n").pop() || "the compiler failed without a message" });
@@ -300,7 +369,13 @@ class Mi {
 export class GccEngine {
   name = "gcc";
   state = "idle";
+  cpus = 1;             // CPU cores the guest has: with more than one, files are compiled side by side
   #synced = new Map();  // file name -> the text the guest has
+  #syncing = Promise.resolve();
+  #abort = null;        // ends the build under way
+  #ending = null;       // until what the last cancelled one had started is gone
+  #idle = null;         // the gdb of the last session, waiting for the next one
+  #parking = Promise.resolve();      // until that gdb has let go of its program
   #checked = null;      // the same for check()
   #bps = [];            // what the page wants
   #ids = new Map();     // "file:line" -> gdb's breakpoint number
@@ -313,18 +388,28 @@ export class GccEngine {
   #run = 0;             // counts sessions, so an old one that ends late changes nothing
   #tracker = null;      // the heap tracker's files: made when they are first asked for
   #tracked = false;     // the program has the tracker in it
+  #lookFile = null;     // gdb-look.js, put into the guest when it is first asked for
+  #looker = null;       // it is loaded into this session's gdb
   #heapEv = [];         // the tracker's events of this session, as far as they were read
   #final = Promise.resolve(null);      // the whole log, read once after the program ended; null: not read yet
 
-  /** vm: an unkernel kernel handle. on: { output(text), state(s) }. */
-  constructor(vm, on = {}) {
-    this.vm = vm; this.on = on;
+  #objs = new Map();    // C++: file name -> { key, r }: what its object was made of, and what gcc said
+  #pch = new Map();     // C++: the precompiled headers made here, oldest first: options and includes -> { opts, set, path, done }
+  #made = 0;
+  idle = Promise.resolve();      // C++: until the one under way is made
+
+  /** vm: an unkernel kernel handle. on: { output(text), state(s) }. cpp: the C++ disk is attached. */
+  constructor(vm, on = {}, { cpp = false } = {}) {
+    this.vm = vm; this.on = on; this.cpp = cpp;
     // Compiled once per boot, and at once: this also loads gcc and the linker from the image before the first Build.
     // Nothing here starts gdb: the debugger's files are fetched when it is first used (image/hot-gdb.txt).
     this.ready = (async () => {
       const cc = await vm.exec("gcc", ["-c", "-O1", "-x", "c", "-", "-o", SHIM], { input: SHIM_SOURCE });
       const ld = cc.exitCode ? cc : await vm.exec("gcc", ["-x", "c", "-", "-x", "none", SHIM, "-o", "/tmp/.cc-warm", "-lm"], { input: "int main(void) { return 0; }\n" });
       if (ld.exitCode) throw new Error(`gcc does not work in this guest: ${(cc.stderr + ld.stderr).trim().slice(0, 400)}`);
+      if (!cpp) return;
+      const on = await vm.exec("sh", ["-c", CPP_SETUP], { user: "root" });
+      if (on.exitCode) throw new Error(`C++ could not be set up: ${on.stderr.trim().slice(0, 400)}`);
     })();
     this.ready.catch(() => {});
   }
@@ -333,25 +418,63 @@ export class GccEngine {
 
   // ---------- build ----------
   async #makeTracker() {
-    const put = (path, text) => this.vm.exec("sh", ["-c", 'cat > "$0"', path], { input: text });
+    const put = (path, text) => this.#put(path, text);
     const [cc] = await Promise.all([this.vm.exec("gcc", ["-c", "-O1", "-x", "c", "-", "-o", HEAP], { input: HEAP_SOURCE }),
       put(WRAP, "-Wl," + WRAPPED.map((f) => "--wrap=" + f).join(",") + "\n"), put(HEAP_PY, HEAP_PY_SOURCE)]);
-    if (cc.exitCode) { this.#tracker = null; throw new Error(`the memory tracker could not be built: ${cc.stderr.trim().slice(0, 400)}`); }
+    const cxx = this.cpp && !cc.exitCode ? await this.vm.exec("gcc", ["-c", "-O1", "-fexceptions", "-fno-builtin", "-w", "-x", "c", "-", "-o", HEAP_CPP], { input: HEAP_CPP_SOURCE }) : cc;
+    if (cxx.exitCode) { this.#tracker = null; throw new Error(`the memory tracker could not be built: ${cxx.stderr.trim().slice(0, 400)}`); }
   }
 
   /** flags: the user's own gcc options as one line (default DEFAULT_FLAGS); they come after ours, so -O2 or -std=c23 win.
    *  track: put the heap tracker into the program, for heap(). */
   async build(files, flags = DEFAULT_FLAGS, track = false) {
-    await Promise.all([this.#sync(files), this.ready, this.#final, track && (this.#tracker ??= this.#makeTracker())]);      // #final: the last log is read before a new program replaces it
+    const { signal } = this.#abort = new AbortController();
+    const cancelled = new Promise((_, bad) => signal.addEventListener("abort", () => bad(signal.reason)));
+    cancelled.catch(() => {});
+    try { return await Promise.race([this.#build(files, flags, track, signal), cancelled]); }
+    catch (e) { if (signal.aborted) return { ok: false, cancelled: true, diags: [], log: "" }; throw e; }
+    finally { if (this.#abort?.signal === signal) this.#abort = null; }
+  }
+  // Aborting the exec ends gcc's driver, not what it started: that is ended by name, as far as it works in the project's folder
+  cancel() {
+    if (!this.#abort) return;
+    this.#abort.abort();
+    this.#ending = this.vm.exec("sh", ["-c", END_BUILD, PROJECT]).catch(() => {});
+  }
+
+  async #build(files, flags, track, signal) {
+    await Promise.all([this.#ending, this.#sync(files), this.ready, this.#final, track && (this.#tracker ??= this.#makeTracker())]);      // #final: the last log is read before a new program replaces it
+    signal.throwIfAborted();
     this.#final = Promise.resolve(null);
     this.#tracked = track;
-    const sources = files.map((f) => f.name).filter((n) => /\.c$/i.test(n));
-    if (!sources.length) return { ok: false, log: "", diags: [{ file: "", line: 0, col: 0, sev: "error", msg: "There is no .c file to compile" }] };
+    const sources = files.map((f) => f.name).filter((n) => isC(n) || isCpp(n)), cxx = sources.some(isCpp);
+    const no = (msg) => ({ ok: false, log: "", diags: [{ file: "", line: 0, col: 0, sev: "error", msg }] });
+    if (!sources.length) return no(`There is no ${this.cpp ? ".cpp or .c" : ".c"} file to compile`);
+    if (cxx && !this.cpp) return no("C++ has a page of its own: choose C++ in Options");
     // gcc gets the options as separate arguments, never through a shell
-    const args = [...FIXED_FLAGS, ...flags.split(/\s+/).filter(Boolean), "-o", BIN, ...sources, SHIM, ...(track ? [HEAP, "@" + WRAP] : []), "-lm"];
-    const r = await this.vm.exec("gcc", args, { cwd: PROJECT });
-    const failed = r.exitCode !== 0;
-    return { ok: !failed, diags: parseDiagnostics(r.stderr, failed), log: `$ gcc ${args.join(" ")}\n${r.stderr}${r.stdout}` };
+    const run = async (tool, args) => { const r = await this.vm.exec(tool, args, { cwd: PROJECT, signal }); return { failed: r.exitCode !== 0, err: r.stderr, log: `$ ${tool} ${args.join(" ")}\n${r.stderr}${r.stdout}` }; };
+    const after = [SHIM, ...(track ? [HEAP, ...(cxx ? [HEAP_CPP] : []), "@" + WRAP] : []), "-lm"];
+    let done;
+    if (cxx || (this.cpus > 1 && sources.length > 1)) {
+      const objs = sources.map((name) => `/tmp/.cc-${name}.o`), keep = cxx && pure(files);
+      const one = async (name, i) => {
+        if (!isCpp(name)) return run("gcc", [...optionsFor(name, flags), "-c", "-o", objs[i], name]);
+        const { text } = files.find((f) => f.name === name);
+        const key = JSON.stringify([optionsFor(name, flags), text, files.filter((f) => !isC(f.name) && !isCpp(f.name)).map((f) => [f.name, f.text])]), was = this.#objs.get(name);
+        if (keep && was?.key === key) return { ...was.r, log: `# ${name} (as before)\n${was.r.err}` };
+        this.#objs.delete(name);
+        const lines = [...new Set(leadingIncludes(text, files))].sort();
+        const r = await run("g++", [...optionsFor(name, flags), ...this.#header(lines, flags).use, "-c", "-o", objs[i], name]);
+        if (!r.failed) { this.#objs.set(name, { key, r }); this.#warm(lines, flags); }
+        return r;
+      };
+      if (this.cpus > 1) done = await Promise.all(sources.map(one));
+      else { done = []; for (const [i, name] of sources.entries()) { signal.throwIfAborted(); done.push(await one(name, i)); } }
+      signal.throwIfAborted();
+      if (!done.some((r) => r.failed)) done.push(await run(cxx ? "g++" : "gcc", [...optionsFor(cxx ? "x.cpp" : "x.c", flags), "-o", BIN, ...objs, ...after]));
+    } else done = [await run("gcc", [...optionsFor("x.c", flags), "-o", BIN, ...sources, ...after])];
+    const failed = done.some((r) => r.failed);
+    return { ok: !failed, diags: parseDiagnostics(done.map((r) => r.err).join(""), failed), log: done.map((r) => r.log).join("") };
   }
 
   /** What gcc says about `text` in place of the file `name`: { out, err }. Nothing is built, and the project folder is left
@@ -369,7 +492,35 @@ export class GccEngine {
 
   // The project folder in the guest holds exactly the editor's files (and whatever the program wrote next to them).
   // Written through the guest, not through a host mount: a mounted file can show its old text for up to a second.
-  async #sync(files) {
+  // C++: reading <iostream> and its kind takes seconds each time. So headers are kept compiled (gcc's precompiled
+  // headers), and the largest kept set that is part of what a file begins with is put in front of it. Its own lines
+  // then find those headers read already: the program means the same, the library's own headers do not care about order.
+  #header(lines, flags) {
+    const opts = optionsFor("x.cpp", flags).join("\n"), kept = [...this.#pch.values()];
+    if (opts === optionsFor("x.cpp", DEFAULT_CPP_FLAGS).join("\n")) kept.push(...READY.map((h) => ({ opts, set: [`#include <${h}>`], path: `/opt/cpp/${READY_DIR}/${h}.h`, done: true })));
+    const best = kept.filter((p) => p.done && p.opts === opts && p.set.every((l) => lines.includes(l))).sort((x, y) => y.set.length - x.set.length)[0];
+    return { use: best ? ["-include", best.path] : [], exact: !lines.length || best?.set.length === lines.length };
+  }
+  // After a Build that had to read headers: all of them are compiled into one for the next time, while nothing else wants the CPU
+  #warm(lines, flags) {
+    if (this.#header(lines, flags).exact) return;
+    const opts = optionsFor("x.cpp", flags), key = [...opts, ...lines].join("\n");
+    if (this.#pch.has(key)) return;
+    const p = { opts: opts.join("\n"), set: lines, path: `${PCH}/${++this.#made}.h`, done: false };
+    this.#pch.set(key, p);
+    this.idle = this.idle.then(async () => {
+      const w = await this.vm.exec("sh", ["-c", `mkdir -p ${PCH} && cat > "$0" && [ "$(awk '/MemAvailable/ { print $2 }' /proc/meminfo)" -gt 300000 ]`, p.path], { input: lines.join("\n") + "\n" });
+      if (!w.exitCode) p.done = !(await this.vm.exec("nice", ["-n", "19", "g++", ...opts, "-w", "-x", "c++-header", p.path, "-o", p.path + ".gch"])).exitCode;
+      while (this.#pch.size > PCH_KEEP) {
+        const [old, q] = this.#pch.entries().next().value;
+        this.#pch.delete(old);
+        await this.vm.exec("rm", ["-f", q.path, q.path + ".gch"]);
+      }
+    }).catch(() => {});
+  }
+
+  #sync(files) { return (this.#syncing = this.#syncing.catch(() => {}).then(() => this.#write(files))); }      // one after the other: a cancelled build may still be writing
+  async #write(files) {
     const sh = (script, args, opts) => this.vm.exec("sh", ["-c", script, ...args], opts).then((r) => { if (r.exitCode) throw new Error(`could not write the files: ${r.stderr.trim()}`); });
     const gone = [...this.#synced.keys()].filter((n) => !files.some((f) => f.name === n));
     // names travel as arguments, never inside the script text
@@ -386,6 +537,7 @@ export class GccEngine {
       await this.stop();
       await this.#final;
       this.#heapEv = [];
+      this.#looker = null;
       this.#final = null;            // heap() reads the file once this program has ended
       this.#bps = bps.map((b) => ({ file: b.file, line: b.line }));
       const run = ++this.#run;
@@ -436,32 +588,74 @@ export class GccEngine {
     // The program needs a terminal of its own, apart from gdb's command channel. This process only keeps one open;
     // it ignores Ctrl+C so that a ^C typed for the program cannot take the terminal away.
     const tty = await this.vm.spawn("sh", ["-c", "trap '' INT; exec sleep 2147483647"], { cwd: PROJECT });
-    const gdb = run === this.#run && await this.vm.spawn("gdb", ["-q", "-nx", "--interpreter=mi3", BIN], { pty: false, cwd: PROJECT }).catch((e) => { tty.kill("SIGKILL"); throw e; });
+    const gdb = run === this.#run && await this.#openGdb().catch((e) => { tty.kill("SIGKILL"); throw e; });
     if (run !== this.#run) {            // Stop was pressed while these two were starting
       tty.kill("SIGKILL");
-      if (gdb) gdb.close().catch(() => {});
+      if (gdb) this.#idle = gdb;
       return;
     }
+    gdb.run = run;
     this.tty = tty; this.gdb = gdb;
     this.ttyDone = this.#pipe(tty.output, run, TTY_NOISE);
-    const mi = this.mi = new Mi(gdb, (r) => {
-      if (r.type === "exec" && r.cls === "stopped" && run === this.#run) this.#queue = this.#queue.then(() => this.#stopped(r.data, run)).catch((e) => this.#lost(run, e));
+    const mi = this.mi = gdb.mi;
+    await Promise.all([
+      mi.send(`-file-exec-and-symbols ${BIN}`),
+      mi.send(`-inferior-tty-set /dev/pts/${tty.pts}`),
+      this.#tracked && mi.send(`-interpreter-exec console "source ${HEAP_PY}"`).catch(() => {}),      // again for each program: it remembers one
+    ]);
+    if (run !== this.#run) return;
+    this.#ids = new Map();
+    await this.#applyBreakpoints();
+    if (run !== this.#run) return;
+    await mi.send(mode === "step" ? "-exec-run --start" : "-exec-run");
+    if (run === this.#run) this.#emit({ state: "running" });
+  }
+
+  // gdb takes a second to start, so one serves all sessions: the one of the last session if it is there
+  async #openGdb() {
+    await this.#parking;
+    const was = this.#idle;
+    this.#idle = null;
+    if (was) return was;
+    const proc = await this.vm.spawn("gdb", ["-q", "-nx", "--interpreter=mi3"], { pty: false, cwd: PROJECT });
+    const gdb = { proc, run: 0, dead: false };
+    const mi = gdb.mi = new Mi(proc, (r) => {
+      const run = gdb.run;
+      if (r.type === "exec" && r.cls === "stopped" && this.gdb === gdb && run === this.#run) this.#queue = this.#queue.then(() => this.#stopped(r.data, run)).catch((e) => this.#lost(run, e));
     });
-    mi.closed.then(() => this.#lost(run, new Error("the debugger ended")));
+    mi.closed.then(() => {
+      gdb.dead = true;
+      if (this.#idle === gdb) this.#idle = null;
+      if (this.gdb === gdb) this.#lost(gdb.run, new Error("the debugger ended"));
+    });
     const quiet = (cmd) => mi.send(cmd).catch(() => {});
     await Promise.all([
       mi.send("-gdb-set mi-async on"),          // lets us interrupt a running program
       mi.send("-gdb-set confirm off"),
       quiet("-gdb-set debuginfod enabled off"),
+      quiet('-interpreter-exec console "maint set bfd-sharing off"'),      // a new program with the old one's size and second is still another one
       mi.send("-gdb-set startup-with-shell off"),
-      mi.send(`-inferior-tty-set /dev/pts/${tty.pts}`),
       mi.send(`-environment-cd ${PROJECT}`),
-      this.#tracked && quiet(`-interpreter-exec console "source ${HEAP_PY}"`),
+      ...(this.cpp ? [quiet("-enable-pretty-printing"), ...CPP_GDB.map((c) => quiet(`-interpreter-exec console ${miQuote(c)}`))] : []),
     ]);
-    this.#ids = new Map();
-    await this.#applyBreakpoints();
-    await mi.send(mode === "step" ? "-exec-run --start" : "-exec-run");
-    if (run === this.#run) this.#emit({ state: "running" });
+    return gdb;
+  }
+
+  // after a session: the program is killed, the breakpoints go, and gdb waits for the next session. One that does
+  // not answer is thrown away
+  async #park(gdb) {
+    const within = (p) => Promise.race([p, new Promise((_, bad) => setTimeout(() => bad(new Error("no answer")), 2000))]);
+    try {
+      for (let i = 0; ; i++) {
+        const no = await within(gdb.mi.send('-interpreter-exec console "kill"').then(() => "", (e) => e.message));
+        if (!/target is running/i.test(no)) break;      // "The program is not being run" is fine: it has ended
+        if (i > 20) throw new Error(no);
+        await within(gdb.mi.send("-exec-interrupt").catch(() => {}));
+        await new Promise((r) => setTimeout(r, 60));
+      }
+      await within(gdb.mi.send("-break-delete"));
+      if (!gdb.dead) this.#idle = gdb;
+    } catch { gdb.proc.close().catch(() => {}); }
   }
 
   // gdb went away without telling us how the program ended
@@ -472,14 +666,13 @@ export class GccEngine {
   }
 
   #closeDebug() {
-    const { mi, gdb, tty } = this;
+    const { gdb, tty } = this;
     this.mi = this.gdb = this.tty = null;
     this.#frames = [];
     this.#interrupting?.(false);
     this.#interrupting = null;
-    if (mi) mi.send("-gdb-exit").catch(() => {});
+    if (gdb && !gdb.dead) this.#parking = this.#park(gdb);
     if (tty) tty.kill("SIGKILL");
-    if (gdb) setTimeout(() => gdb.close().catch(() => {}), 200);     // after it had the chance to leave by itself
     return this.ttyDone;
   }
 
@@ -582,7 +775,7 @@ export class GccEngine {
 
   async resume(mode) {
     if (!this.mi || (this.state !== "paused" && this.state !== "error")) return;
-    const was = this.state, frames = this.#frames;
+    const was = this.state, frames = this.#frames, run = this.#run;
     this.#finishing = frames[0]?.fn || "";
     this.#frames = [];
     this.#emit({ state: "running" });
@@ -590,7 +783,7 @@ export class GccEngine {
     try { await this.mi.send(`${cmd} --thread ${this.#thread}`); }
     catch (e) {
       // gdb refused (step out of main, for one): we are still where we were
-      if (!this.mi) return;
+      if (!this.mi || run !== this.#run) return;
       this.#frames = frames;
       const f = frames.find((x) => x.file) || { file: "", line: 0, fn: "??" };
       this.#emit({ state: was, debug: true, file: f.file, line: f.line, fn: f.fn, frame: Math.max(frames.indexOf(f), 0), reason: "step", returned: null, note: e.message.replace(/^"|"$/g, "") });
@@ -656,6 +849,65 @@ export class GccEngine {
     return (this.#final ??= this.#readHeap().catch((e) => { console.warn("the heap log could not be read", e); return null; }));
   }
 
+  async #put(path, text) {
+    const r = await this.vm.exec("sh", ["-c", 'cat > "$0"', path], { input: text });
+    if (r.exitCode) throw new Error(`could not write ${path}: ${r.stderr.trim()}`);
+  }
+
+  async look() {
+    if (!this.#live) return null;
+    const mi = this.mi;
+    this.#lookFile ??= this.#put(LOOK_PY, LOOK_PY_SOURCE);
+    this.#looker ??= this.#lookFile.then(() => mi.send(`-interpreter-exec console "source ${LOOK_PY}"`));
+    await this.#looker;
+    const r = await mi.send(`-cc-look ${LOOK_MAX} ${this.#tracked ? 1 : 0}`);
+    const ours = (f) => (this.#synced.has(f) ? f : ""), row = (x) => ({ n: x.n, v: x.v, to: x.to === "" ? null : +x.to });
+    const v = (x) => ({ n: x.n, t: x.t, a: +x.a, s: +x.s, f: ours(x.f), l: +x.l, set: +x.set, rows: (x.rows || []).map(row) });
+    return {
+      frames: r.frames.map((f) => ({ fn: f.fn, file: ours(f.file), line: +f.line, vars: (f.vars || []).map(v) })), globals: (r.globals || []).map(v),
+      ptrs: (r.ptrs || []).map((p) => ({ ...p, at: +p.at, to: +p.to, fr: +p.fr, own: +p.own, f: ours(p.f), l: +p.l, set: +p.set, tf: ours(p.tf), tl: +p.tl })),
+      objs: (r.objs || []).map((o) => ({ a: +o.a, s: +o.s, t: o.t, rows: (o.rows || []).map(row) })), low: +r.low, top: +r.top,
+    };
+  }
+
+  /** The address a person means by `text` in frame i: a number; a pointer or array: what it points to; any other variable: where it is. */
+  async place(text, i = 0) {
+    if (!this.#live || !this.#frames[i]) return null;
+    if (/^(0x[0-9a-f]+|\d+)$/i.test(text)) return Number(text);
+    const at = `--thread ${this.#thread} --frame ${this.#frames[i].level}`, value = (e) => this.mi.send(`-data-evaluate-expression ${at} ${miQuote(e)}`).then((r) => r.value);
+    await value(text);                // says what is wrong with it
+    const v = await this.mi.send(`-var-create ${at} - * ${miQuote(text)}`);
+    this.mi.send(`-var-delete ${v.name}`).catch(() => {});
+    return Number(await value(`(unsigned long)${/[*\]]$|\(\*\)/.test(v.type) ? "" : "&"}(${text})`));
+  }
+
+  async memory(addr, n) {
+    if (!this.#live) return null;
+    const out = new Array(n).fill(null);
+    const read = async (a, k) => {
+      const r = await this.mi.send(`-data-read-memory-bytes 0x${a.toString(16)} ${k}`);
+      for (const m of r.memory || []) for (let j = 0, o = parseInt(m.begin, 16) - addr; j < m.contents.length; j += 2, o++) if (o >= 0 && o < n) out[o] = parseInt(m.contents.slice(j, j + 2), 16);
+    };
+    // gdb gives nothing at all when it cannot read the first byte: what is readable begins at a page
+    for (let a = addr; a < addr + n;) {
+      const end = Math.min((Math.floor(a / 4096) + 1) * 4096, addr + n);
+      await read(a, end - a).catch(() => {});
+      a = end;
+    }
+    return out;
+  }
+
+  async poke(addr, bytes) {
+    if (this.#live) await this.mi.send(`-data-write-memory-bytes 0x${addr.toString(16)} ${bytes.map((b) => b.toString(16).padStart(2, "0")).join("")}`);
+  }
+
+  async maps() {
+    if (!this.#live) return null;
+    const pid = (await this.mi.send("-list-thread-groups")).groups?.[0]?.pid;
+    const r = await this.vm.exec("cat", [`/proc/${+pid}/maps`]);
+    return r.stdout.split("\n").map((l) => /^([0-9a-f]+)-([0-9a-f]+) (\S+) \S+ \S+ \S+ *(.*)$/.exec(l)).filter(Boolean).map((m) => ({ from: parseInt(m[1], 16), to: parseInt(m[2], 16), perm: m[3], name: m[4] }));
+  }
+
   async #readHeap() {
     const b = (await this.vm.exec("sh", ["-c", READ_LOG, HEAP_LOG], { encoding: "buffer" })).stdout;
     if (b.byteLength < 32) return null;
@@ -674,7 +926,7 @@ export class GccEngine {
    *  thrown away. -O2 lets it follow values through loops and pointers; -fanalyzer follows the paths. */
   async unset(files, flags = DEFAULT_FLAGS) {
     await Promise.all([this.#sync(files), this.ready]);
-    const sources = files.map((f) => f.name).filter((n) => /\.c$/i.test(n));
+    const sources = files.map((f) => f.name).filter(isC);
     if (!sources.length) return [];
     const run = (extra) => this.vm.exec("gcc", [...flags.split(/\s+/).filter(Boolean), ...extra, "-fdiagnostics-color=never", "-fdiagnostics-path-format=none", "-Wno-error", "-o", "/dev/null", ...sources, SHIM, "-lm"], { cwd: PROJECT });
     const seen = new Set(), out = [];
@@ -705,7 +957,7 @@ export class GccEngine {
 
   async #node(v, name, expr, at, depth) {
     const type = v.type || "", node = { name, type, value: v.value ?? "" };
-    const n = +v.numchild || 0;
+    const n = +v.numchild || (v.dynamic === "1" && v.has_more === "1" ? 1 : 0);      // a value of the C++ library, shown its own way: it does not say how many
     const text = /\bchar \[\d+\]$/.test(type);
     if (text && expr) node.value = await this.mi.send(`-data-evaluate-expression ${at} ${miQuote(expr)}`).then((r) => r.value, () => node.value);     // "Hello" instead of [20]
     // no parts, deep enough, or a char pointer (its value already shows the text)
@@ -717,11 +969,21 @@ export class GccEngine {
       const { path_expr } = await this.mi.send(`-var-info-path-expression ${miQuote(v.name)}`);
       if (!EFFECT.test(path_expr)) from = await this.mi.send(`-var-create ${at} - * ${miQuote(`(${path_expr})[0]@${MAX_KIDS}`)}`).catch(() => v);
     }
-    const kids = (await this.mi.send(`-var-list-children --all-values ${miQuote(from.name)} 0 ${MAX_KIDS}`)).children || [];
+    let more = false;
+    const list = async (name) => {
+      const r = await this.mi.send(`-var-list-children --all-values ${miQuote(name)} 0 ${MAX_KIDS}`), out = [];
+      more ||= v.dynamic === "1" && r.has_more === "1";
+      // C++: gdb puts the members of a class under "public" and "private"; the pointer to its virtual functions is not the programmer's
+      for (const c of r.children || []) if (!c.type && /^(public|private|protected)$/.test(c.exp)) out.push(...await list(c.name)); else if (!/^_vptr\b/.test(c.exp)) out.push(c);
+      return out;
+    };
+    const kids = await list(from.name);
     try { node.kids = await Promise.all(kids.map((c) => this.#node(c, c.exp, "", at, depth + 1))); }
     finally { if (from !== v) this.mi.send(`-var-delete ${from.name}`).catch(() => {}); }
+    if (v.displayhint === "map") node.kids = node.kids.filter((_, i) => i % 2).map((x, i) => ({ ...x, name: `[${node.kids[2 * i].value || "…"}]` }));      // key, value, key, value
+    if (more) node.kids.push({ name: "…", type: "", value: "more" });
     if (n > kids.length) node.kids.push({ name: "…", type: "", value: `${n - kids.length} more` });
-    if (/^[[{]/.test(node.value)) { node.value = ""; node.st = kids.some((c) => !/^\d+$/.test(c.exp)); }    // an array or struct is its parts
+    if (/^[[{]/.test(node.value)) { node.value = ""; node.st = kids.some((c) => !/^\[?\d+\]?$/.test(c.exp)); }    // an array or struct is its parts
     return node;
   }
 }

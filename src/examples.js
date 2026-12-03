@@ -240,3 +240,206 @@ int main(void)
 ` }],
   },
 ];
+
+// the programs of the C++ page
+export const CPP_EXAMPLES = [
+  {
+    id: "hello", title: "Hello, world",
+    files: [{ name: "main.cpp", text: r`#include <iostream>
+
+int square(int n)
+{
+    return n * n;
+}
+
+int main()
+{
+    std::cout << "Hello, world!" << std::endl;
+
+    for (int i = 1; i <= 5; i++)
+    {
+        std::cout << i << " squared is " << square(i) << std::endl;
+    }
+
+    return 0;
+}
+` }],
+  },
+  {
+    id: "input", title: "Keyboard input",
+    files: [{ name: "main.cpp", text: r`#include <iostream>
+#include <string>
+#include <vector>
+
+int main()
+{
+    std::string name;
+    std::cout << "Your name: ";
+    std::cin >> name;
+
+    int count;
+    std::cout << "How many numbers, " << name << "? ";
+    std::cin >> count;
+
+    std::vector<double> numbers;
+    for (int i = 1; i <= count; i++)
+    {
+        double x;
+        std::cout << "Number " << i << ": ";
+        std::cin >> x;
+        numbers.push_back(x);
+    }
+
+    double sum = 0;
+    for (double x : numbers)
+    {
+        sum += x;
+    }
+    if (!numbers.empty())
+    {
+        std::cout << "Average: " << sum / numbers.size() << std::endl;
+    }
+
+    return 0;
+}
+` }],
+  },
+  {
+    id: "words", title: "Count words (vector, map, sort)",
+    files: [{ name: "main.cpp", text: r`#include <algorithm>
+#include <iostream>
+#include <map>
+#include <sstream>
+#include <string>
+#include <vector>
+
+struct Entry
+{
+    std::string word;
+    int count;
+};
+
+bool more(const Entry &a, const Entry &b)
+{
+    return a.count != b.count ? a.count > b.count : a.word < b.word;
+}
+
+int main()
+{
+    std::istringstream text("the cat and the dog and the bird");
+    std::map<std::string, int> counts;
+    std::string word;
+
+    while (text >> word)
+    {
+        counts[word]++;
+    }
+
+    std::vector<Entry> list;
+    for (const auto &c : counts)
+    {
+        list.push_back({c.first, c.second});
+    }
+    std::sort(list.begin(), list.end(), more);
+
+    for (const Entry &e : list)
+    {
+        std::cout << e.word << ": " << e.count << std::endl;
+    }
+
+    return 0;
+}
+` }],
+  },
+  {
+    id: "shapes", title: "Classes in several files",
+    files: [{ name: "main.cpp", text: r`#include <iostream>
+#include "shape.h"
+
+int main()
+{
+    Shape *shapes[] = {new Circle(1.0), new Rectangle(2.0, 3.5)};
+    double total = 0;
+
+    for (Shape *s : shapes)
+    {
+        std::cout << s->name() << ": " << s->area() << std::endl;
+        total += s->area();
+    }
+    std::cout << "Together: " << total << std::endl;
+
+    for (Shape *s : shapes)
+    {
+        delete s;
+    }
+
+    return 0;
+}
+` }, { name: "shape.h", text: r`#ifndef SHAPE_H
+#define SHAPE_H
+
+#include <string>
+
+class Shape
+{
+public:
+    virtual ~Shape() {}
+    virtual std::string name() const = 0;
+    virtual double area() const = 0;
+};
+
+class Circle : public Shape
+{
+public:
+    Circle(double radius);
+    std::string name() const override;
+    double area() const override;
+
+private:
+    double radius;
+};
+
+class Rectangle : public Shape
+{
+public:
+    Rectangle(double width, double height);
+    std::string name() const override;
+    double area() const override;
+
+private:
+    double width, height;
+};
+
+#endif
+` }, { name: "shape.cpp", text: r`#include "shape.h"
+
+Circle::Circle(double radius) : radius(radius)
+{
+}
+
+std::string Circle::name() const
+{
+    return "Circle";
+}
+
+double Circle::area() const
+{
+    return 3.14159 * radius * radius;
+}
+
+Rectangle::Rectangle(double width, double height) : width(width), height(height)
+{
+}
+
+std::string Rectangle::name() const
+{
+    return "Rectangle";
+}
+
+double Rectangle::area() const
+{
+    return width * height;
+}
+` }],
+  },
+];

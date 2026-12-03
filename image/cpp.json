@@ -1,0 +1,7 @@
+{
+  "prefetch": 19922944,
+  "packages": [
+    "g++-15.2.0-r5 aarch64 {gcc} (GPL-2.0-or-later AND LGPL-2.1-or-later) [installed]",
+    "libstdc++-dev-15.2.0-r5 aarch64 {gcc} (GPL-2.0-or-later AND LGPL-2.1-or-later) [installed]"
+  ]
+}
