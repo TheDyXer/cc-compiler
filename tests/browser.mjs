@@ -594,7 +594,8 @@ async function windows() {
   const log = (m) => console.log(`[windows] ${m}`);
   const groups = () => page.run(`[...document.querySelectorAll("#dock .dv-groupview")].map((g) => [...g.querySelectorAll(".dv-tab")].map((t) => t.dataset.tabPanelId).join("+")).sort().join(" | ")`);
   const STANDARD = "console+build+res+ptrs+mem | editor | stack | watches";
-  const key = async (k, code, modifiers = 0) => { for (const type of ["rawKeyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: code, modifiers }); };
+  const drawn = () => page.run("new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => ok())))");      // Dockview lays out a frame later
+  const key = async (k, code, modifiers = 0) => { for (const type of ["rawKeyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: code, modifiers }); await drawn(); };
   const width = (sel) => page.run(`document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect().width`);
   // a drag as the browser sends it: Dockview reads the events, not the mouse
   const drag = (from, to) => page.run(`(() => {
@@ -632,6 +633,7 @@ async function windows() {
     assert.equal(await page.run(`document.querySelector('.dv-tab[data-tab-panel-id="build"]').getAttribute("aria-selected")`), "true");
     assert.match(await page.run(`document.querySelector('.dv-tab[data-tab-panel-id="build"]').textContent`), /^Build messages \(1\)/);
     await page.run(`T.click("#wins-btn"); document.querySelector('[data-win="watches"]').click(); T.click("#wins-reset")`);
+    await drawn();
     assert.equal(await groups(), STANDARD);
 
     // the keyboard on a window's tab: Shift+arrow resizes, Ctrl+Shift+arrow moves
@@ -646,6 +648,23 @@ async function windows() {
     await page.wait(`document.activeElement.dataset.tabPanelId === "watches"`, 2000);
     await key("ArrowUp", 38, 10);
     assert.equal(await groups(), STANDARD, "Ctrl+Shift+Up splits it off again");
+
+    // a narrow code window, however wide the screen: the file names and every button stay on it
+    const cut = () => page.run(`(() => { const of = (e) => e.getBoundingClientRect(), pane = of(document.querySelector(".editor-pane")), tabs = of(document.getElementById("tabs")); return [...document.querySelectorAll(".tabs .tab.on, #add, .tools > *")].filter((e) => e.checkVisibility() && e.type !== "file").filter((e) => { const r = of(e), end = e.matches(".on") ? Math.min(tabs.right, pane.right) : pane.right; return r.left < pane.left - 1 || r.right > end + 1; }).map((e) => e.id || e.textContent); })()`);
+    for (const [w, presses] of [[1366, 0], [1366, 14], [1024, 0], [1024, 14]]) {
+      await page.size(w, 768);
+      await page.run(`T.click("#wins-btn"); T.click("#wins-reset")`);
+      await drawn();
+      await page.run(`document.querySelector('.dv-tab[data-tab-panel-id="editor"]').focus()`);
+      for (let i = 0; i < presses; i++) await key("ArrowLeft", 37, 8);
+      const pane = Math.round(await width(".editor-pane"));
+      assert.deepEqual(await cut(), [], `a code window of ${pane} px on a screen of ${w}`);
+      if (presses) assert.ok(pane < 700, `${pane} px is narrow`);
+    }
+    await page.shot(`${shots}windows-narrow-code.png`);
+    await page.send("Emulation.clearDeviceMetricsOverride");
+    await page.run(`T.click("#wins-btn"); T.click("#wins-reset")`);
+    assert.equal(await groups(), STANDARD);
 
     // Shift and a press on a tab: the window floats, with its content, and comes back with Put every window back
     const [tx, ty] = await page.run(`(() => { const r = document.querySelector('.dv-tab[data-tab-panel-id="stack"]').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
