@@ -33,7 +33,7 @@
     <button class="key" data-act="pause" title="Stop a running program where it is, to look at it"><span>Pause</span><kbd>Ctrl+C</kbd></button>
     <button class="key stop" data-act="stop" title="End the program"><span>Stop</span><kbd>Shift+F8</kbd></button>
   </div>
-  <p class="state" id="state" role="status" aria-live="polite" data-kind="idle">Ready</p>
+  <p class="state" id="state" role="status" aria-live="polite" data-kind="idle">Ready. Press Run (F9), or click a line number and press Debug (F8)</p>
   <button class="chip" id="engine" data-kind="boot" title="What compiles and runs your code. Click for details.">Starting…</button>
   <button class="text" id="theme-btn" aria-label="Dark mode" aria-pressed="false" title="Switch between light and dark"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="M8 1.75a6.25 6.25 0 0 1 0 12.5Z"/></svg></button>
   <button class="text" id="help-btn">Help</button>
@@ -42,6 +42,7 @@
 <div class="notice" id="notice" role="alert" hidden>
   <p id="notice-text"></p>
   <button class="text" id="notice-do" hidden>Reload the page</button>
+  <button class="text" id="notice-del" hidden>Delete it</button>
   <button class="text" id="notice-x" aria-label="Close this message">×</button>
 </div>
 <div class="hist" id="hist" role="toolbar" aria-label="Look back through this run" hidden>
@@ -61,7 +62,7 @@
         <button class="text" id="new-btn" title="Start an empty project">New</button>
         <button class="text" id="open-btn" title="Add .c and .h files from this computer">Open files…</button>
         <button class="text" id="save-btn" title="Download the file in the open tab">Save file</button>
-        <select class="text" id="examples" aria-label="Load an example program" title="Load an example program"></select>
+        <select class="text" id="examples" aria-label="Load an example program" title="Load an example program"><option value="">Examples…</option></select>
         <button class="text" id="format-btn" title="Tidy the spacing of the open file (Shift+Alt+F)">Format</button>
         <button class="text" id="opts-btn" title="Font, format style, gcc options">Options</button>
         <button class="text" id="wins-btn" title="Show or hide windows, or put them back where they were" hidden>Windows</button>
@@ -88,7 +89,8 @@
   <aside class="side" aria-label="Debugger">
     <section class="panel" id="watch-panel">
       <h2>Watches</h2>
-      <div class="tree" id="tree"></div>
+      <!-- this, the call stack's line and the first of the examples: as app.js draws them, so nothing moves on a slow line when it comes -->
+      <div class="tree" id="tree"><p class="hint">The variables show up here when the program is paused. Click a line number to set a breakpoint, then press Debug.</p><div class="grp"><h3>Watches</h3><p class="none">Add your own in the box below: a variable, or an expression like t[i] or *p.</p></div></div>
       <form id="watch-form">
         <input id="watch-in" placeholder="Add a watch, e.g. t[i]" aria-label="New watch: a variable or an expression" autocomplete="off" spellcheck="false">
         <button class="text">Add</button>
@@ -96,7 +98,7 @@
     </section>
     <section class="panel" id="stack-panel">
       <h2>Call stack</h2>
-      <ol id="stack"></ol>
+      <ol id="stack"><li class="none">Shows which function called which, while the program is paused.</li></ol>
     </section>
   </aside>
   <div class="split" id="split" role="separator" aria-orientation="horizontal" aria-label="Height of the console" tabindex="0"></div>

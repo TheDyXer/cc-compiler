@@ -34,12 +34,13 @@ let frames = [];                 // call stack at that moment, innermost first
 let frameSel = 0;                // the frame whose variables are shown
 let vars = { args: [], locals: [] }, watchVals = [];
 let epoch = 0;                   // counts refreshes, so an answer that comes late is dropped
-let prevVals = new Map(), curVals = new Map();     // watch values at the previous stop and now, to mark changes
+let prevVals = new Map(), curVals = new Map();     // watch values at the stop before and as last drawn, to mark changes
 const folded = new Map();        // watch tree: path -> opened by hand?
 let marks = new Map();           // file -> Map(line -> "error" | "warning") from the last build
 let lines = 1, charW = 8, tabOut = false, shownLine = 0;
 // looking back (see keep() and show())
 let hist = [];                   // the stops of this run, oldest first, each as it was on screen
+const kept = new Map();          // "function/variable" -> its value as last kept (once())
 let at = -1;                     // the kept stop shown while looking back; -1 = now
 let newStop = false;             // the program stopped and that stop is not kept yet
 let nowSays = null;              // the status line of now, kept while looking back
@@ -50,24 +51,28 @@ let rec = 0;                     // steps Visualize may still keep; 0 = not reco
 let turn = 0;                    // when Visualize last let the page draw (performance.now())
 let bpsLater = false;            // breakpoints changed while Visualize recorded: they reach the debugger when it ends
 
-function fresh(files) { return { files: files.map((f) => ({ name: f.name, text: f.text })), cur: 0, bps: [], watches: [], flags: DEFAULT_FLAGS, bottom: Math.round(Math.min(210, Math.max(130, window.innerHeight * 0.27))), gut: 62, layout: null, memo: "now", track: false }; }
+function fresh(files) { return { files: files.map((f) => ({ name: f.name, text: f.text })), cur: 0, bps: [], watches: [], flags: DEFAULT_FLAGS, bottom: Math.round(Math.min(210, Math.max(130, window.innerHeight * 0.27))), gut: 62, layout: null, memo: "now", track: false, tab: "", when: 0 }; }
+// what was stored, with everything in it checked; null: no project
+function clean(s) {
+  if (!s || !Array.isArray(s.files) || !s.files.length || !s.files.every((f) => f && typeof f.name === "string" && typeof f.text === "string")) return null;
+  return {
+    files: s.files.map((f) => ({ name: f.name, text: f.text })),
+    cur: Math.min(Math.max(s.cur | 0, 0), s.files.length - 1),
+    bps: (Array.isArray(s.bps) ? s.bps : []).filter((b) => b && typeof b.file === "string" && b.line > 0).map((b) => ({ file: b.file, line: b.line | 0 })),
+    watches: (Array.isArray(s.watches) ? s.watches : []).filter((w) => typeof w === "string"),
+    flags: typeof s.flags === "string" ? s.flags : DEFAULT_FLAGS,
+    bottom: s.bottom > 80 ? s.bottom | 0 : 210,
+    gut: s.gut >= GUT[0] && s.gut <= GUT[1] ? s.gut | 0 : 62,
+    layout: s.layout && typeof s.layout === "object" ? s.layout : null,      // dock.js checks the rest
+    memo: ["", "now", "total"].includes(s.memo) ? s.memo : "now",
+    track: s.track === true,
+    tab: typeof s.tab === "string" ? s.tab : "", when: s.when > 0 ? s.when : 0,      // which tab it is from, and when it was last saved (see "other tabs")
+  };
+}
 function load() {
   for (const store of STORES) try {
-    const s = JSON.parse(self[store].getItem(STORE));
-    if (s && Array.isArray(s.files) && s.files.length && s.files.every((f) => f && typeof f.name === "string" && typeof f.text === "string")) {
-      return {
-        files: s.files.map((f) => ({ name: f.name, text: f.text })),
-        cur: Math.min(Math.max(s.cur | 0, 0), s.files.length - 1),
-        bps: (Array.isArray(s.bps) ? s.bps : []).filter((b) => b && typeof b.file === "string" && b.line > 0).map((b) => ({ file: b.file, line: b.line | 0 })),
-        watches: (Array.isArray(s.watches) ? s.watches : []).filter((w) => typeof w === "string"),
-        flags: typeof s.flags === "string" ? s.flags : DEFAULT_FLAGS,
-        bottom: s.bottom > 80 ? s.bottom | 0 : 210,
-        gut: s.gut >= GUT[0] && s.gut <= GUT[1] ? s.gut | 0 : 62,
-        layout: s.layout && typeof s.layout === "object" ? s.layout : null,      // dock.js checks the rest
-        memo: ["", "now", "total"].includes(s.memo) ? s.memo : "now",
-        track: s.track === true,
-      };
-    }
+    const s = clean(JSON.parse(self[store].getItem(STORE)));
+    if (s) return s;
   } catch (e) { /* nothing stored, or storage is switched off: start with the example */ }
   return fresh(FIRST);
 }
@@ -78,10 +83,13 @@ try {
   if (o.font === "vscode") look.font = o.font;
   if (Object.keys(STYLES).includes(o.style)) look.style = o.style;
 } catch (e) { /* nothing readable stored: the standard ones */ }
-let saveTimer = 0;
+let saveTimer = 0, named = null;      // named: this tab knows its name (startTab())
 function save() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
+  saveTimer = setTimeout(async () => {
+    await named;
+    keepOther();
+    st.when = Date.now();
     for (const store of STORES) try { self[store].setItem(STORE, JSON.stringify(st)); } catch (e) { /* storage full or off: the work is just not kept */ }
   }, 250);
 }
@@ -178,8 +186,8 @@ $("tabs").addEventListener("keydown", (e) => {
   else if (e.key === "F2") { e.preventDefault(); rename(+tab.dataset.i); }
 });
 
-function replaceProject(files) {
-  st = Object.assign(fresh(files), { watches: st.watches, bottom: st.bottom, flags: st.flags, gut: st.gut, layout: st.layout, memo: st.memo, track: st.track });
+function replaceProject(files, more) {
+  st = Object.assign(fresh(files), { watches: st.watches, bottom: st.bottom, flags: st.flags, gut: st.gut, layout: st.layout, memo: st.memo, track: st.track, tab: st.tab }, more);
   built = null; marks = new Map();
   forget();
   renderTabs(); loadEditor(); renderBuild(); renderWatches(); save();
@@ -215,6 +223,62 @@ $("save-btn").addEventListener("click", () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
 
+// ---------- other tabs ----------
+// What is stored is the code of the tab that saved last, and a new visit opens it. A tab that saves over another one's
+// code first puts that into a list of its own; a new visit offers what a tab that is closed by now has left there.
+const OTHERS = STORE + ".others", MAX_OTHERS = 5, newTab = () => Math.random().toString(36).slice(2);
+const code = (p) => JSON.stringify(p.files.map((f) => [f.name, f.text]));
+function others() {
+  try { return JSON.parse(localStorage.getItem(OTHERS)).map(clean).filter(Boolean); } catch (e) { return []; }      // none, not readable, or storage is off
+}
+function setOthers(list, add) {
+  const same = new Set([code({ files: [{ name: "main.c", text: HELLO }] }), ...EXAMPLES.map(code)]);      // nobody misses these
+  if (add) list = [...list, add];
+  list = list.filter((p) => p.tab !== st.tab && !same.has(code(p)) && same.add(code(p))).slice(-MAX_OTHERS);
+  try { if (list.length) localStorage.setItem(OTHERS, JSON.stringify(list)); else localStorage.removeItem(OTHERS); } catch (e) { /* storage full or off: not kept */ }
+}
+function keepOther() {
+  let p = null;
+  try { p = clean(JSON.parse(localStorage.getItem(STORE))); } catch (e) { /* none */ }
+  if (!p || !p.tab || p.tab === st.tab) return setOthers(others());
+  setOthers(others().filter((x) => x.tab !== p.tab), p);
+}
+// an open tab holds the lock of its name: what it left is not offered to others, and a second tab with the same name
+// (a new visit that goes on with its code, or a duplicated tab) takes another name
+const tabLock = (tab) => "cc.tab." + tab;
+const takeTab = (tab, opts) => new Promise((ok) => { navigator.locks.request(tabLock(tab), opts, (lock) => { ok(!!lock); return lock && new Promise(() => {}); }).catch(() => ok(false)); });
+async function offerOther() {
+  const open = navigator.locks ? (await navigator.locks.query()).held.map((l) => l.name) : [];
+  const p = others().find((x) => x.tab !== st.tab && code(x) !== code(st) && !open.includes(tabLock(x.tab)));
+  if (!p) { if ($("notice-do").dataset.do === "other") $("notice").hidden = true; return; }
+  $("notice").dataset.tab = p.tab;
+  notice(`The code of another tab is kept too: ${p.files.map((f) => f.name).join(", ")} (last changed ${new Date(p.when).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })})`, "other");
+}
+function openOther() {
+  if (active || working) { setState("Press Stop first: the code cannot change while a program runs", "err"); return; }
+  const p = others().find((x) => x.tab === $("notice").dataset.tab), now = { ...st, tab: newTab() };
+  if (p) {
+    replaceProject(p.files, { cur: p.cur, bps: p.bps, watches: p.watches, flags: p.flags });
+    setOthers(others().filter((x) => x.tab !== p.tab), now);      // the code that was open takes its place
+  }
+  offerOther();
+}
+$("notice-del").addEventListener("click", async () => {
+  if (!(await ask("Delete the other tab's code? It is gone for good.", "Delete code"))) return;
+  setOthers(others().filter((x) => x.tab !== $("notice").dataset.tab));
+  offerOther();
+});
+async function startTab() {
+  let first = true;
+  try { first = !sessionStorage.getItem(STORE); } catch (e) { /* storage is off */ }
+  // a reload waits a moment: the page that was here may not have let go of the name yet
+  if (!st.tab || (navigator.locks && !(await takeTab(st.tab, first ? { ifAvailable: true } : { signal: AbortSignal.timeout(1000) })))) {
+    st.tab = newTab();
+    if (navigator.locks) takeTab(st.tab, {});
+  }
+  if (first) offerOther().catch(() => {});      // not waited for: a save waits for this
+}
+
 // ---------- editor ----------
 const HL = /(\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|(?![\s\S])))|("(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?)|(^[ \t]*#[ \t]*[a-z]+)|\b(?:(void|char|short|int|long|float|double|signed|unsigned|const|static|extern|struct|union|enum|typedef|bool|size_t|FILE)|(if|else|for|while|do|switch|case|default|break|continue|return|sizeof|goto))\b|((?:\b0[xX][0-9a-fA-F]+|\b\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+)[uUlLfF]*)/gm;
 function highlight(text) {
@@ -226,8 +290,9 @@ function highlight(text) {
   }
   return out + esc(text.slice(last));
 }
+let opened = "";                 // the text as it was when its tab was opened: as far back as undo goes
 function loadEditor() {
-  $("src").value = file().text;
+  $("src").value = opened = file().text;
   lines = countLines(file().text);
   paint();
   $("ed").scrollTop = 0; $("ed").scrollLeft = 0;
@@ -288,6 +353,7 @@ function followCaret() {
   else if (x + 3 * charW > ed.scrollLeft + ed.clientWidth) ed.scrollLeft = x + 6 * charW - ed.clientWidth;
 }
 $("src").addEventListener("input", (e) => {
+  if ($("src").value === file().text) return;      // nothing changed: afterMove()
   forget();                // the kept stops belong to the code as it was
   const ta = $("src"), f = file(), n = countLines(ta.value), delta = n - lines;
   let to = null;           // breakpoints move along with their code
@@ -310,6 +376,15 @@ function typeText(t) {
   if (document.execCommand && document.execCommand("insertText", false, t)) return;      // keeps Ctrl+Z working
   ta.setRangeText(t, ta.selectionStart, ta.selectionEnd, "end");
   ta.dispatchEvent(new Event("input"));
+}
+// puts `to` in as if typed, so one undo brings the old text back
+function retype(to) {
+  const ta = $("src"), from = ta.value;
+  let same = 0;            // the end both texts share is left alone: Chrome's redo loses a line when the replaced text ends in a newline
+  while (same < Math.min(from.length, to.length) - 1 && from[from.length - 1 - same] === to[to.length - 1 - same]) same++;
+  ta.focus({ preventScroll: true });
+  ta.setSelectionRange(0, from.length - same);
+  typeText(to.slice(0, to.length - same));
 }
 $("src").addEventListener("keydown", (e) => {
   const ta = $("src");
@@ -336,12 +411,8 @@ async function formatFile() {
   try { to = format(clang, from, look.style); } catch (e) { setState(`Not formatted: ${e.message}`, "err"); return; }
   if (to === from) { setState(`${f.name} is already formatted`); return; }
   const caret = follow(from, to, ta.selectionStart), top = $("ed").scrollTop;
-  let same = 0;            // the end both texts share is left alone: Chrome's redo loses a line when the replaced text ends in a newline
-  while (same < Math.min(from.length, to.length) - 1 && from[from.length - 1 - same] === to[to.length - 1 - same]) same++;
   formatting = true;
-  ta.focus({ preventScroll: true });
-  ta.setSelectionRange(0, from.length - same);
-  typeText(to.slice(0, to.length - same));          // as if typed, so one undo brings the old text back
+  retype(to);
   formatting = false;
   ta.setSelectionRange(caret, caret);
   $("ed").scrollTop = top; $("ed").scrollLeft = 0;
@@ -401,16 +472,23 @@ const handlers = {
   },
 };
 function chip(text, kind) { $("engine").textContent = text; $("engine").dataset.kind = kind; }
-// a message bar under the header; `action` is "reload", "lite" (switch to the small interpreter) or nothing
+// a message bar under the header; `action` is "reload", "lite" (switch to the small interpreter), "other" (open another tab's code) or nothing
 function notice(text, action) {
   $("notice-text").textContent = text;
   $("notice-do").hidden = !action;
-  $("notice-do").textContent = action === "lite" ? "Use the Lite interpreter now" : "Reload the page";
+  $("notice-do").textContent = { lite: "Use the Lite interpreter now", other: "Open it" }[action] || "Reload the page";
   $("notice-do").dataset.do = action || "";
+  $("notice-del").hidden = action !== "other";
   $("notice").hidden = false;
 }
-$("notice-x").addEventListener("click", () => { $("notice").hidden = true; });
-$("notice-do").addEventListener("click", (e) => { if (e.target.dataset.do === "lite") location.search = "?engine=lite"; else location.reload(); });
+$("notice-x").addEventListener("click", () => {
+  $("notice").hidden = true;
+  if ($("notice-do").dataset.do !== "other") offerOther();      // this message may have taken the place of that one
+});
+$("notice-do").addEventListener("click", (e) => {
+  const act = e.target.dataset.do;
+  if (act === "lite") location.search = "?engine=lite"; else if (act === "other") openOther(); else location.reload();
+});
 const loadScript = (src) => new Promise((ok, bad) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = () => bad(new Error(`could not load ${src}`)); document.head.append(s); });
 
 // The service worker keeps what is downloaded (sw.js). On a first visit we give it a moment to take over before
@@ -562,7 +640,7 @@ async function start(mode) {
   outBuf = ""; rawLog = ""; rawBase = 0;
   term.clear();
   showBottom("console");
-  prevVals = new Map(); curVals = new Map();
+  prevVals = new Map();
   active = true; phase = "running"; waiting = false; stop = null;
   dropHeap();              // a log that comes late for the run before is not this one's
   rec = mode === "visual" ? VIS_MAX : 0;
@@ -599,7 +677,7 @@ function onState(s) {
       phase = "paused"; newStop = true;
       stop = { file: s.file, line: s.line, crash: false };
       frameSel = s.frame || 0;
-      prevVals = curVals;
+      prevVals = valsOf(hist[hist.length - 1]);
       setState(`Paused in ${s.fn}()` + (s.file ? `, ${s.file} line ${s.line}` : "") + pauseNote(s), "pause");
       break;
     case "exited":
@@ -618,7 +696,7 @@ function onState(s) {
       phase = "error"; newStop = true; rec = 0;
       stop = { file: s.file, line: s.line, crash: true };
       frameSel = s.frame || 0;
-      prevVals = curVals;
+      prevVals = valsOf(hist[hist.length - 1]);
       setState(`Crashed in ${s.fn}()` + (s.file ? `, ${s.file} line ${s.line}` : "") + `: ${s.msg || s.signal}`, "err");
       break;
     }
@@ -718,8 +796,8 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ---------- watches ----------
-function renderWatches() {
-  const on = live() || looking();
+function renderWatches() { $("tree").innerHTML = treeHtml(live() || looking(), vars, watchVals); }
+function treeHtml(on, vars, watchVals) {
   let html = on ? "" : '<p class="hint">The variables show up here when the program is paused. Click a line number to set a breakpoint, then press Debug.</p>';
   curVals = new Map();
   const group = (title, nodes, none) => { html += `<div class="grp"><h3>${title}</h3>${nodes.length ? nodes.map((n) => row(n, title, 0)).join("") : `<p class="none">${none}</p>`}</div>`; };
@@ -729,7 +807,13 @@ function renderWatches() {
   }
   group("Watches", st.watches.map((w, i) => Object.assign({}, on && watchVals[i] ? watchVals[i] : { value: "", kids: null, idle: true }, { name: w, rm: i })),
     "Add your own in the box below: a variable, or an expression like t[i] or *p.");
-  $("tree").innerHTML = html;
+  return html;
+}
+// the values of a kept stop, as they would be on screen
+function valsOf(k) {
+  if (!k) return new Map();
+  treeHtml(true, k.vars, st.watches.map((w) => k.watches.get(w)));
+  return curVals;
 }
 function row(n, parent, depth) {
   const path = parent + "/" + n.name, kids = n.kids || null;
@@ -878,10 +962,25 @@ function renderMemo() {
 // (stop, frames, vars, …) and draws the console again from the log up to that moment. Nothing runs meanwhile.
 const looking = () => at >= 0;
 const last = () => (live() ? hist.length - 1 : hist.length);       // the place in the history that means "now"
+// A value as it is kept: whatever is the same as when it was last kept is that one again, so 1,000 stops of a big array
+// are not 1,000 copies of it. Nothing may change a kept value.
+function once(key, v) {
+  const same = (a, b) => {
+    if (a === b || !a || !b || typeof a !== "object" || typeof b !== "object") return a === b ? b : a;
+    const ks = Object.keys(a);
+    let all = ks.length === Object.keys(b).length;
+    for (const k of ks) { a[k] = same(a[k], b[k]); all = all && a[k] === b[k]; }
+    return all ? b : a;
+  };
+  v = same(v, kept.get(key));
+  kept.set(key, v);
+  return v;
+}
 // called once a stop's values are on screen; a second look at the same stop (a new watch, another frame) replaces it
 function keep() {
   flushOutput();
-  const k = { stop, frames, frameSel, vars, watches: new Map(st.watches.map((w, i) => [w, watchVals[i]])), vals: curVals,
+  const fn = frames[frameSel]?.fn, all = (nodes) => nodes.map((n) => once(`${fn}/${n.name}`, n));
+  const k = { stop, frames, frameSel, vars: { args: all(vars.args), locals: all(vars.locals) }, watches: new Map(st.watches.map((w, i) => [w, once(`${fn}?${w}`, watchVals[i])])),
     out: rawBase + rawLog.length, text: stopSays.text, kind: stopSays.kind, heap: heapAt };
   const added = newStop || !hist.length;
   if (added) hist.push(k); else hist[hist.length - 1] = k;
@@ -901,7 +1000,7 @@ function bring(k, prev, upto) {
   heapAt = k.heap || null;
   renderRes();
   watchVals = st.watches.map((w) => k.watches.get(w));       // a watch added later has no value back then
-  prevVals = prev ? prev.vals : new Map();
+  prevVals = valsOf(prev);
   renderWatches(); renderStack(); placeMark();
   if (stop) goTo(stop.file, stop.line);
   drawConsole(upto);
@@ -929,7 +1028,7 @@ function toNow() {
   }
   renderHist();
 }
-function forget() { toNow(); hist = []; newStop = false; renderHist(); dropHeap(); }      // the log belongs to the code as it was
+function forget() { toNow(); hist = []; kept.clear(); newStop = false; renderHist(); dropHeap(); }      // the log belongs to the code as it was
 function move(d) {
   if (working || (active && phase === "running") || !hist.length) return;
   const q = (looking() ? at : last()) + d;
@@ -1002,6 +1101,21 @@ $("gut-grip").addEventListener("click", (e) => e.stopPropagation());      // not
 // ---------- windows: on a wide screen Dockview places them (dock.js); below 821 px the page is one column ----------
 let dock = null;
 const wide = matchMedia("(min-width: 821px)");
+// An element that moves in the page loses the focus (on a slow line somebody may be typing already), and a text field
+// its undo, also with moveBefore(). What was typed until then becomes one step that can be undone.
+// A frame later: Dockview shows the code only then.
+function afterMove(typing) {
+  requestAnimationFrame(() => {
+    const ta = $("src"), now = ta.value, { selectionStart, selectionEnd } = ta, { scrollTop, scrollLeft } = $("ed");
+    if (now !== opened && !ta.readOnly) {
+      ta.value = opened;
+      retype(now);
+      ta.setSelectionRange(selectionStart, selectionEnd);
+      $("ed").scrollTop = scrollTop; $("ed").scrollLeft = scrollLeft;
+    }
+    typing.focus({ preventScroll: true });
+  });
+}
 async function windows() {
   try {
     if (wide.matches && !dock) {
@@ -1012,8 +1126,9 @@ async function windows() {
       dock = startDock(self["dockview-core"], $("dock"), $("shelf"), st.layout, st.bottom, (l) => { st.layout = l; save(); });
       showBottom(bottomOn);
       dock.title("build", $("tab-build").textContent);
-      requestAnimationFrame(() => typing.focus({ preventScroll: true }));      // on a slow line somebody may be at it already; Dockview shows the code a frame later
+      afterMove(typing);
     } else if (!wide.matches && dock) {
+      const typing = document.activeElement;
       dock.end();
       dock = null;
       document.body.classList.remove("docked");
@@ -1022,6 +1137,7 @@ async function windows() {
       document.querySelector(".side").append($("watch-panel"), $("stack-panel"));
       document.querySelector(".bottom").append($("console"), $("build"), $("res"));
       showBottom(bottomOn);
+      afterMove(typing);
     }
   } catch (e) {
     console.warn("the windows cannot be moved in this browser; the fixed layout stays", e);
@@ -1040,7 +1156,7 @@ $("wins-list").addEventListener("change", (e) => {
   if (!dock || !id) return;
   if (e.target.checked) dock.open(id); else dock.close(id);
 });
-$("wins-reset").addEventListener("click", () => { dock?.reset(); $("wins").close(); showBottom(bottomOn); });
+$("wins-reset").addEventListener("click", () => { dock?.reset(); $("wins").close(); showBottom(bottomOn); afterMove(document.activeElement); });
 
 // ---------- help and options ----------
 $("help-btn").addEventListener("click", () => $("help").showModal());
@@ -1105,7 +1221,7 @@ setBottom(st.bottom);
 setGut(st.gut);
 windows();
 loadEditor(); renderBuild(); refresh();
-setState("Ready. Press Run (F9), or click a line number and press Debug (F8)");
+named = startTab().catch((e) => console.warn("the code of other tabs is not offered", e));
 boot();
 // tmp.colombus.fun/cd sends a tab here with #offline: keep everything, then close the tab. The compiler starts
 // first, so its own files are kept on the way. A tab the browser will not let a page close stays open on "Done".

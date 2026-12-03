@@ -233,7 +233,9 @@ arrives: in the first moments of a session GDB is busy starting the program, and
 - `-stack-list-variables --simple-values` lists arguments and locals of a frame. A plain value is used as it is.
 - Anything with parts (array, struct, pointer) is opened with a variable object: `-var-create`, then
   `-var-list-children --all-values`, recursively, at most 100 children per node and 3 levels deep, then
-  `-var-delete`.
+  `-var-delete`. GDB makes an object for every element of an array, whatever range it is asked for (`int a[500000]`:
+  31 s), so of an array above 100 elements a variable object of its start is opened instead: `(a)[0]@100`. Not for a
+  watch with a call, `++`, `--` or an assignment in it: working it out twice would do it twice.
 - A `char` array is shown as text, by asking `-data-evaluate-expression` for it. A `char *` already shows its text.
 - A watch is the same tree, built for the expression you typed, in the frame you selected. When `-var-create`
   fails it only says "unable to create variable object", so the expression is evaluated plainly once more to get
@@ -301,17 +303,22 @@ None of it touches the page, so the same file runs under Node in the tests.
 - **The font** is the CSS variable `--mono`. The width of one character is measured again after a change, because the
   page works out with it where the caret is.
 - **State** is one JSON object under the key `cc.v1`, written 250 ms after the last change to `sessionStorage` (so each
-  open tab gets its own code back after a reload) and to `localStorage` (what a new tab opens):
+  open tab gets its own code back after a reload) and to `localStorage` (what a new visit opens). `tab` is the tab's
+  name. A tab about to save over another tab's code in `localStorage` first moves that into the list `cc.v1.others` (at
+  most five, examples left out), and a new visit offers what is there from tabs that are closed. An open tab holds a
+  Web Lock of its name; a second tab with that name (a duplicated one) takes a new name:
 
 ```
-{ files: [{ name, text }], cur, bps: [{ file, line }], watches: ["t[i]"], flags, bottom }
+{ files: [{ name, text }], cur, bps: [{ file, line }], watches: ["t[i]"], flags, bottom, gut, layout, memo, track, tab, when }
 ```
 
   The font and the format style are apart from it, under `cc.options`, written at once: a second open tab saves its own
   project over this one, and must not bring the old font back.
 
-- **Changed values in red.** The page keeps the values of the previous stop and of this one, keyed by their path in
-  the tree, and marks the ones that differ.
+- **Changed values in red.** The page works out the values of the last kept stop again, keyed by their path in the
+  tree, and marks the ones that differ now.
+- **Kept stops.** A kept stop holds the values it showed. What is the same as when that variable was last kept is that
+  same object (`once()`), so 1,000 stops of a big array are not 1,000 copies of it. Nothing may change a kept value.
 - **Late answers.** Each refresh of the panels raises a counter; an answer from the engine that belongs to an older
   stop is dropped.
 

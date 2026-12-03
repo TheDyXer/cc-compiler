@@ -192,6 +192,61 @@ test("debug from the first line: Next walks main, struct and string values read 
   assert.equal(text(), "3 Zed hi\n");
 });
 
+test("debug: big arrays, in every place one can be, show their first 100 parts and do not hold up a stop", async () => {
+  reset();
+  const b = await eng.build([{ name: "main.c", text: `typedef int big[300000];
+struct s { int x; int t[300000]; union { short u[150]; char c; }; };
+static int other[300000];
+int f(int n)
+{
+    int a[300000], vla[n];
+    big td;
+    char c[60000] = "hello";
+    struct s in;
+    int (*pa)[300000] = &other;
+    int small[100];
+    a[0] = 1; a[99] = 2; vla[1] = 3; td[2] = 4; in.t[3] = 5; in.u[4] = 6; other[5] = 7; small[99] = 8;
+    return a[0] + vla[1] + td[2] + c[0] + in.t[3] + in.u[4] + (*pa)[5] + small[99];
+}
+int main(void) { return f(300000); }
+` }]);
+  assert.equal(b.ok, true, b.log);
+  await eng.start("continue", [{ file: "main.c", line: 13 }]);
+  await next(["paused"]);
+  const t0 = performance.now();
+  const at = Object.fromEntries((await eng.vars(0)).locals.map((n) => [n.name, n])), ms = performance.now() - t0;
+  const w = await eng.watch("*pa", 0);
+  await eng.stop();
+  const part = (n, name) => n.kids.find((k) => k.name === name);
+  assert.ok(ms < 8000, `the values took ${Math.round(ms)} ms`);      // 300,000 parts one by one: over 10 s for each of these
+  const u = at.in.kids.flatMap((k) => k.kids || []).find((k) => k.name === "u");
+  for (const [n, i, value, type, more] of [[at.a, 0, "1", "int [300000]", 299900], [at.a, 99, "2", "int [300000]", 299900], [at.vla, 1, "3", "int [300000]", 299900], [at.td, 2, "4", "big", 299900],
+    [part(at.in, "t"), 3, "5", "int [300000]", 299900], [u, 4, "6", "short [150]", 50], [at.pa.kids[0], 5, "7", "int [300000]", 299900], [w, 5, "7", "int [300000]", 299900], [at.c, 1, "101 'e'", "char [60000]", 59900]]) {
+    assert.deepEqual([n.type, n.kids.length, n.kids[i].name, n.kids[i].value, n.kids[100].value], [type, 101, String(i), value, `${more} more`]);
+  }
+  assert.deepEqual([at.small.kids.length, at.small.kids[99].value], [100, "8"]);
+  assert.match(at.c.value, /^"hello"/);
+});
+
+test("debug: a watch that changes something does it once per look, also when it is a big array", async () => {
+  reset();
+  const b = await eng.build([{ name: "main.c", text: `struct s { int t[150]; } one[9], *p = one;
+int calls;
+struct s *get(void) { calls++; return one; }
+int main(void)
+{
+    return get()->t[0];
+}
+` }]);
+  assert.equal(b.ok, true, b.log);
+  await eng.start("continue", [{ file: "main.c", line: 6 }]);
+  await next(["paused"]);
+  for (const text of ["get()->t", "(get)()->t", "(p++)->t", "(p += 1)->t", "(p = p + 1)->t"]) assert.equal((await eng.watch(text)).kids.length, 101, text);
+  const at = [await eng.watch("calls"), await eng.watch("p - one")].map((n) => n.value);
+  await eng.stop();
+  assert.deepEqual(at, ["2", "3"]);
+});
+
 test("debug: a crash stops on its line with the variables still readable", async () => {
   reset();
   assert.equal((await eng.build([{ name: "main.c", text: "int fill(int *p, int n)\n{\n    p[n] = 7;\n    return n;\n}\nint main(void)\n{\n    return fill(0, 2);\n}\n" }])).ok, true);

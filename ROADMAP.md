@@ -17,6 +17,7 @@ names it; until then it is free.
 | 2026-12-02 | Small bugs: comments over several lines, watches and F5 while looking back, the Input line in Visualize, Enter in the options, two open tabs, a top bar that does not move |
 | 2026-12-02 | Set-up for contributors: this file, `CONTRIBUTING.md`, `npm run get-image`, `npm run agent-setup` |
 | 2026-12-03 | Stage 2, windows: drag, stack, split, float and resize every panel, and the line-number column; the layout is remembered (by oOXenonTitareOo) |
+| 2026-12-03 | The known bugs: big local arrays no longer hold up a stop (31 s to 0.1 s), 1,000 kept stops of one no longer fill the memory (130 MB to 3), undo after the windows came late, no jump on a phone while the page loads, the code of another tab is kept and offered. Also found: with GCC, Next line marked no changed values |
 | 2026-12-03 | Stage 3, Resources: memory per line and per block, freed or not, no pointer left, values never set; Track memory switches it on (by oOXenonTitareOo) |
 
 ## Next
@@ -41,11 +42,8 @@ The stages can be done in any order.
 
 | What | Where |
 | --- | --- |
-| Big arrays times 1,000 kept stops can use hundreds of MB | `keep()` in `src/app.js` |
-| A local array of hundreds of thousands of elements: every stop of the debugger takes half a minute (`int a[500000]`) | `vars()` in `src/engine-gcc.js` |
-| On a slow line, what was typed before the windows have loaded cannot be undone afterwards | `windows()` in `src/app.js` |
-| On a phone with a slow line the page jumps once when its styles and scripts have loaded (layout shift 0.31) | `src/style.css`, for stage 5 |
-| Two open tabs with different code: each keeps its own over a reload, but a new visit opens only the one saved last | `save()` in `src/app.js` |
+| A big array of arrays: 100 x 100 values are read at every stop, 2 to 3 seconds for `int a[100][100]` | `#node()` in `src/engine-gcc.js` |
+| A `char` array above 65,536 bytes shows its first 100 characters one by one, not as text (gdb's `max-value-size`) | `#node()` in `src/engine-gcc.js` |
 
 Not a bug: Next line never finishes on `while (1) { n++; }` in Lite. The real gdb does not come back from that line either.
 

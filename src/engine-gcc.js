@@ -23,6 +23,7 @@ const FIXED_FLAGS = ["-g", "-O0", "-fdiagnostics-color=never"];
 const SIGNALS = { 2: "SIGINT", 4: "SIGILL", 6: "SIGABRT", 7: "SIGBUS", 8: "SIGFPE", 9: "SIGKILL", 11: "SIGSEGV", 13: "SIGPIPE", 15: "SIGTERM" };
 const MEANING = { SIGINT: "Interrupt", SIGILL: "Illegal instruction", SIGABRT: "Aborted", SIGBUS: "Bus error", SIGFPE: "Arithmetic exception", SIGKILL: "Killed", SIGSEGV: "Segmentation fault", SIGPIPE: "Broken pipe", SIGTERM: "Terminated" };
 const MAX_KIDS = 100, MAX_DEPTH = 3;
+const EFFECT = /[\w)\]]\s*\(|\+\+|--|(<<|>>|[^=!<>])=(?!=)/;      // a call, ++, -- or an assignment in a watch: working it out again would do it again
 // gdb writes this into the program's terminal: the terminal already belongs to the process that holds it open
 const TTY_NOISE = /^&"warning: GDB: Failed to set controlling terminal: [^\r\n]*\r?\n/;
 // Linked into every program. Alpine's C library keeps a line without its newline in a buffer, so the prompt of
@@ -692,8 +693,16 @@ export class GccEngine {
     if (text && expr) node.value = await this.mi.send(`-data-evaluate-expression ${at} ${miQuote(expr)}`).then((r) => r.value, () => node.value);     // "Hello" instead of [20]
     // no parts, deep enough, or a char pointer (its value already shows the text)
     if (!n || depth >= MAX_DEPTH || /\bchar \*$/.test(type)) return node;
-    const kids = (await this.mi.send(`-var-list-children --all-values ${miQuote(v.name)} 0 ${MAX_KIDS}`)).children || [];
-    node.kids = await Promise.all(kids.map((c) => this.#node(c, c.exp, "", at, depth + 1)));
+    // gdb makes a part for every element, also when it is asked for the first few (500,000 take half a minute): of a big
+    // array it is shown only the short one at its start. One that is not in memory (a register, -O2) has no such thing.
+    let from = v;
+    if (n > MAX_KIDS && /^\[/.test(v.value)) {
+      const { path_expr } = await this.mi.send(`-var-info-path-expression ${miQuote(v.name)}`);
+      if (!EFFECT.test(path_expr)) from = await this.mi.send(`-var-create ${at} - * ${miQuote(`(${path_expr})[0]@${MAX_KIDS}`)}`).catch(() => v);
+    }
+    const kids = (await this.mi.send(`-var-list-children --all-values ${miQuote(from.name)} 0 ${MAX_KIDS}`)).children || [];
+    try { node.kids = await Promise.all(kids.map((c) => this.#node(c, c.exp, "", at, depth + 1))); }
+    finally { if (from !== v) this.mi.send(`-var-delete ${from.name}`).catch(() => {}); }
     if (n > kids.length) node.kids.push({ name: "…", type: "", value: `${n - kids.length} more` });
     if (/^[[{]/.test(node.value)) { node.value = ""; node.st = kids.some((c) => !/^\d+$/.test(c.exp)); }    // an array or struct is its parts
     return node;
